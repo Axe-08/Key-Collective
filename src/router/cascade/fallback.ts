@@ -20,7 +20,7 @@ import {
   type UpstreamClient,
   type UpstreamChatRequest,
 } from "../../proxy/upstream/index";
-import { evaluateFallbackCompatibility } from "../../proxy/adapters/compatibility";
+import { evaluateFallbackCompatibility } from "../../proxy/adapters/index";
 import type { ModelDef } from "../../types/models";
 import {
   DomainError,

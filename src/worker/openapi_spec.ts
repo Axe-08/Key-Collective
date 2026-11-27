@@ -274,6 +274,24 @@ export const OPENAPI_SPEC = {
         responses: { "200": { description: "Decision scores" } },
       },
     },
+    "/audio/transcriptions": {
+      post: {
+        tags: ["Models"],
+        summary: "Speech-to-Text transcription",
+        description: "Bidirectional STT proxy (Groq Whisper primary -> Google STT fallback).",
+        security: [{ BearerAuth: [] }],
+        responses: { "200": { description: "Transcription JSON" } },
+      },
+    },
+    "/audio/speech": {
+      post: {
+        tags: ["Models"],
+        summary: "Text-to-Speech synthesis",
+        description: "Bidirectional TTS proxy (Groq Orpheus primary -> Google TTS WAV fallback).",
+        security: [{ BearerAuth: [] }],
+        responses: { "200": { description: "Binary audio stream" } },
+      },
+    },
     "/health": {
       get: {
         tags: ["System"],

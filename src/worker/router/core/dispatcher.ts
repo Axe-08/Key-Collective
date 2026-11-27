@@ -29,6 +29,8 @@ import { NativeGeminiHandler } from "../native_gemini/index";
 import { InteractionsHandler } from "../interactions/index";
 import { EmbeddingsHandler } from "../utility/embeddings_handler";
 import { DecisionsHandler } from "../utility/decisions_handler";
+import { SttHandler } from "../audio/stt_handler";
+import { TtsHandler } from "../audio/tts_handler";
 
 export interface DispatchParams {
   request: Request;
@@ -247,6 +249,26 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
         timeProvider: now,
       });
       return wrapResponse(await decHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "POST" && pathname === "/v1/audio/transcriptions") {
+      const sttHandler = new SttHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await sttHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "POST" && pathname === "/v1/audio/speech") {
+      const ttsHandler = new TtsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await ttsHandler.handle(request, env, ctx, authContext));
     }
 
     const nativeMatch = /^\/v1beta\/models\/([^/:]+):(generateContent|streamGenerateContent)$/.exec(

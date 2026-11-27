@@ -155,6 +155,19 @@ export const V1_ROUTE_TABLE: V1RouteEntry[] = [
     handler: async ({ request, env, ctx, routerHandler }) =>
       routerHandler.handle(request, env, ctx),
   },
+  // 11. Multimodal Audio (STT & TTS)
+  {
+    method: "POST",
+    path: "/v1/audio/transcriptions",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  {
+    method: "POST",
+    path: "/v1/audio/speech",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
 ];
 
 /**
