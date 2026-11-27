@@ -82,7 +82,7 @@ describe("Native Gemini :generateContent & :streamGenerateContent (T-M2.4.1 / T-
     const auth = await new AuthMiddleware().authenticate(
       new Request("https://api.test/v1beta/models/gemini-3.8-flash:generateContent", {
         method: "POST",
-        headers: { "x-goog-api-key": kcToken.plaintext, "content-type": "application/json" },
+        headers: { "x-goog-api-key": kcToken, "content-type": "application/json" },
       }),
       workerEnv
     );
@@ -135,7 +135,7 @@ describe("Native Gemini :generateContent & :streamGenerateContent (T-M2.4.1 / T-
     await addProviderKey(user, { provider: "google", pool: "PRIVATE", plaintext: "AIzaStreamKeyB" });
 
     const auth = await new AuthMiddleware().authenticate(
-      new Request(`https://api.test/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse&key=${kcToken.plaintext}`),
+      new Request(`https://api.test/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse&key=${kcToken}`),
       workerEnv
     );
 
