@@ -1576,7 +1576,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     if (keyRows.length === 0) return undefined;
 
     const kRow = keyRows[0];
-    const dailyLimit = Math.max(1, Number(kRow.rpd_limit ?? 1500));
+    const catalogRpd = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === model)?.rpdLimit;
+    const dailyLimit = Math.max(1, Number(catalogRpd ?? kRow.rpd_limit ?? 1500));
     let drainState: "OK" | "DRAINED" =
       String(kRow.drain_state ?? "OK") === "DRAINED" ? "DRAINED" : "OK";
     let effectiveRpd: number | null =
