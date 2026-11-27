@@ -76,11 +76,11 @@ describe("T-2.3.3: Chat Streaming kc.usage and Mid-Stream Error Sanitization", (
       },
     });
 
-    const modelDef = modelRegistry.getModelOrThrow("gemini-3.1-pro-preview");
+    const modelDef = modelRegistry.getModelOrThrow("gemini-4-hydrogen");
     const cascadeRes: CascadeRouteResponse = {
       content: "",
       costCu: 0n,
-      model: "gemini-3.1-pro-preview",
+      model: "gemini-4-hydrogen",
       provider: "google",
       modelDef,
       attempts: [],
@@ -119,12 +119,12 @@ describe("T-2.3.3: Chat Streaming kc.usage and Mid-Stream Error Sanitization", (
     expect(output).toContain("Hello");
     expect(output).toContain(" world!");
 
-    // Calculate expected CU for gemini-3.1-pro-preview: cuBase 50, cuInPer1k 5, cuOutPer1k 20
-    // prompt: 1000 -> ceil(1000*5/1000) = 5
-    // output: 500 -> ceil(500*20/1000) = 10
-    // total: 50 + 5 + 10 = 65
+    // Calculate expected CU for gemini-4-hydrogen: cuBase 40, cuInPer1k 4, cuOutPer1k 12
+    // prompt: 1000 -> ceil(1000*4/1000) = 4
+    // output: 500 -> ceil(500*12/1000) = 6
+    // total: 40 + 4 + 6 = 50
     expect(output).toContain("event: kc.usage\n");
-    expect(output).toContain('"cu":65');
+    expect(output).toContain('"cu":50');
 
     // Assert order: kc.usage event MUST be emitted before [DONE]
     const kcUsageIndex = output.indexOf("event: kc.usage");
@@ -154,11 +154,11 @@ describe("T-2.3.3: Chat Streaming kc.usage and Mid-Stream Error Sanitization", (
       },
     });
 
-    const modelDef = modelRegistry.getModelOrThrow("gemini-3.5-flash");
+    const modelDef = modelRegistry.getModelOrThrow("gemini-3.8-flash");
     const cascadeRes: CascadeRouteResponse = {
       content: "",
       costCu: 0n,
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       provider: "google",
       modelDef,
       attempts: [],
@@ -215,11 +215,11 @@ describe("T-2.3.3: Chat Streaming kc.usage and Mid-Stream Error Sanitization", (
       },
     });
 
-    const modelDef = modelRegistry.getModelOrThrow("gemini-3.5-flash");
+    const modelDef = modelRegistry.getModelOrThrow("gemini-3.8-flash");
     const cascadeRes: CascadeRouteResponse = {
       content: "",
       costCu: 0n,
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       provider: "google",
       modelDef,
       attempts: [],
@@ -281,11 +281,11 @@ describe("T-2.3.3: Chat Streaming kc.usage and Mid-Stream Error Sanitization", (
       },
     });
 
-    const modelDef = modelRegistry.getModelOrThrow("gemini-3.5-flash");
+    const modelDef = modelRegistry.getModelOrThrow("gemini-3.8-flash");
     const cascadeRes: CascadeRouteResponse = {
       content: "",
       costCu: 0n,
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       provider: "google",
       modelDef,
       attempts: [],

@@ -81,25 +81,30 @@ describe("Credit Units (CU) System & calculateCu", () => {
     });
 
     it.each(ALL_MODEL_DEFINITIONS.map((m) => [m.id, m]))(
-      "model %s has expected starting CU weights according to section 2.2",
+      "model %s has expected starting CU weights according to v4.5 FR-27",
       (_id, model) => {
-        if (model.id.includes("flash-lite")) {
-          expect(model.cuBase).toBe(5n);
+        if (model.id === "gemma-4-26b-a4b-it") {
+          expect(model.cuBase).toBe(2n);
+          expect(model.cuInPer1k).toBe(1n);
+          expect(model.cuCachedPer1k).toBe(0n);
+          expect(model.cuOutPer1k).toBe(1n);
+        } else if (model.id === "gemma-4-31b-it") {
+          expect(model.cuBase).toBe(3n);
           expect(model.cuInPer1k).toBe(1n);
           expect(model.cuCachedPer1k).toBe(0n);
           expect(model.cuOutPer1k).toBe(2n);
-        } else if (model.id.includes("flash")) {
-          expect(model.cuBase).toBe(10n);
+        } else if (model.id.includes("flash-lite") && model.modality === "chat") {
+          expect(model.cuBase).toBe(8n);
           expect(model.cuInPer1k).toBe(1n);
           expect(model.cuCachedPer1k).toBe(0n);
-          expect(model.cuOutPer1k).toBe(4n);
-        } else if (model.id.includes("pro")) {
-          expect(model.cuBase).toBe(50n);
-          expect(model.cuInPer1k).toBe(5n);
+          expect(model.cuOutPer1k).toBe(2n);
+        } else if (model.id === "gemini-4-hydrogen") {
+          expect(model.cuBase).toBe(40n);
+          expect(model.cuInPer1k).toBe(4n);
           expect(model.cuCachedPer1k).toBe(1n);
-          expect(model.cuOutPer1k).toBe(20n);
+          expect(model.cuOutPer1k).toBe(12n);
         } else if (model.id === "openai/gpt-oss-20b" || model.id.includes("8b-instant")) {
-          expect(model.cuBase).toBe(5n);
+          expect(model.cuBase).toBe(4n);
           expect(model.cuInPer1k).toBe(1n);
           expect(model.cuCachedPer1k).toBe(0n);
           expect(model.cuOutPer1k).toBe(1n);
@@ -108,7 +113,7 @@ describe("Credit Units (CU) System & calculateCu", () => {
           model.id.includes("gpt-oss-120b") ||
           model.id.startsWith("qwen/")
         ) {
-          expect(model.cuBase).toBe(10n);
+          expect(model.cuBase).toBe(6n);
           expect(model.cuInPer1k).toBe(2n);
           expect(model.cuCachedPer1k).toBe(0n);
           expect(model.cuOutPer1k).toBe(4n);
@@ -119,10 +124,10 @@ describe("Credit Units (CU) System & calculateCu", () => {
 
   describe("calculateCu Boundary Tests", () => {
     const flashModel: ModelDef = ALL_MODEL_DEFINITIONS.find(
-      (m) => m.id === "gemini-3.5-flash"
+      (m) => m.id === "gemini-3.8-flash"
     )!;
     const proModel: ModelDef = ALL_MODEL_DEFINITIONS.find(
-      (m) => m.id === "gemini-3.1-pro-preview"
+      (m) => m.id === "gemini-4-hydrogen"
     )!;
 
     it("returns cuBase for 0 tokens (all usage 0)", () => {
@@ -149,48 +154,48 @@ describe("Credit Units (CU) System & calculateCu", () => {
     });
 
     it("evaluates prompt token boundary at 999, 1000, 1001 tokens", () => {
-      // flashModel: cuBase = 10n, cuInPer1k = 1n
+      // flashModel (gemini-3.8-flash): cuBase = 25n, cuInPer1k = 2n
       const at0 = calculateCu(flashModel, { promptTokens: 0, completionTokens: 0 });
-      expect(at0).toBe(10n);
+      expect(at0).toBe(25n);
 
       const at999 = calculateCu(flashModel, { promptTokens: 999, completionTokens: 0 });
-      // 10n + ceilDiv(999n * 1n, 1000n) = 10n + 1n = 11n
-      expect(at999).toBe(11n);
+      // 25n + ceilDiv(999n * 2n, 1000n) = 25n + 2n = 27n
+      expect(at999).toBe(27n);
 
       const at1000 = calculateCu(flashModel, { promptTokens: 1000, completionTokens: 0 });
-      // 10n + ceilDiv(1000n * 1n, 1000n) = 10n + 1n = 11n
-      expect(at1000).toBe(11n);
+      // 25n + ceilDiv(1000n * 2n, 1000n) = 25n + 2n = 27n
+      expect(at1000).toBe(27n);
       expect(at999).toBe(at1000);
 
       const at1001 = calculateCu(flashModel, { promptTokens: 1001, completionTokens: 0 });
-      // 10n + ceilDiv(1001n * 1n, 1000n) = 10n + 2n = 12n
-      expect(at1001).toBe(12n);
+      // 25n + ceilDiv(1001n * 2n, 1000n) = 25n + 3n = 28n
+      expect(at1001).toBe(28n);
       expect(at1001).toBeGreaterThan(at1000);
     });
 
     it("evaluates output token boundary (completion + reasoning) at 999, 1000, 1001 tokens", () => {
-      // flashModel: cuBase = 10n, cuOutPer1k = 4n
+      // flashModel (gemini-3.8-flash): cuBase = 25n, cuOutPer1k = 6n
       const at999 = calculateCu(flashModel, {
         promptTokens: 0,
         completionTokens: 999,
       });
-      // 10n + ceilDiv(999n * 4n, 1000n) = 10n + 4n = 14n
-      expect(at999).toBe(14n);
+      // 25n + ceilDiv(999n * 6n, 1000n) = 25n + 6n = 31n
+      expect(at999).toBe(31n);
 
       const at1000 = calculateCu(flashModel, {
         promptTokens: 0,
         completionTokens: 1000,
       });
-      // 10n + ceilDiv(1000n * 4n, 1000n) = 10n + 4n = 14n
-      expect(at1000).toBe(14n);
+      // 25n + ceilDiv(1000n * 6n, 1000n) = 25n + 6n = 31n
+      expect(at1000).toBe(31n);
       expect(at999).toBe(at1000);
 
       const at1001 = calculateCu(flashModel, {
         promptTokens: 0,
         completionTokens: 1001,
       });
-      // 10n + ceilDiv(1001n * 4n, 1000n) = 10n + 5n = 15n
-      expect(at1001).toBe(15n);
+      // 25n + ceilDiv(1001n * 6n, 1000n) = 25n + 7n = 32n
+      expect(at1001).toBe(32n);
       expect(at1001).toBeGreaterThan(at1000);
 
       // Reasoning tokens are billed at the same rate as completion tokens
@@ -199,33 +204,33 @@ describe("Credit Units (CU) System & calculateCu", () => {
         completionTokens: 400,
         reasoningTokens: 600,
       });
-      expect(withReasoning1000).toBe(14n);
+      expect(withReasoning1000).toBe(31n);
 
       const withReasoning1001 = calculateCu(flashModel, {
         promptTokens: 0,
         completionTokens: 400,
         reasoningTokens: 601,
       });
-      expect(withReasoning1001).toBe(15n);
+      expect(withReasoning1001).toBe(32n);
     });
 
     it("evaluates cached tokens boundary at 999, 1000, 1001 tokens", () => {
-      // proModel: cuBase = 50n, cuCachedPer1k = 1n
+      // proModel (gemini-4-hydrogen): cuBase = 40n, cuCachedPer1k = 1n
       const at0 = calculateCu(proModel, { promptTokens: 0, completionTokens: 0, cachedTokens: 0 });
-      expect(at0).toBe(50n);
+      expect(at0).toBe(40n);
 
       const at999 = calculateCu(proModel, { promptTokens: 0, completionTokens: 0, cachedTokens: 999 });
-      // 50n + ceilDiv(999n * 1n, 1000n) = 50n + 1n = 51n
-      expect(at999).toBe(51n);
+      // 40n + ceilDiv(999n * 1n, 1000n) = 40n + 1n = 41n
+      expect(at999).toBe(41n);
 
       const at1000 = calculateCu(proModel, { promptTokens: 0, completionTokens: 0, cachedTokens: 1000 });
-      // 50n + ceilDiv(1000n * 1n, 1000n) = 50n + 1n = 51n
-      expect(at1000).toBe(51n);
+      // 40n + ceilDiv(1000n * 1n, 1000n) = 40n + 1n = 41n
+      expect(at1000).toBe(41n);
       expect(at999).toBe(at1000);
 
       const at1001 = calculateCu(proModel, { promptTokens: 0, completionTokens: 0, cachedTokens: 1001 });
-      // 50n + ceilDiv(1001n * 1n, 1000n) = 50n + 2n = 52n
-      expect(at1001).toBe(52n);
+      // 40n + ceilDiv(1001n * 1n, 1000n) = 40n + 2n = 42n
+      expect(at1001).toBe(42n);
       expect(at1001).toBeGreaterThan(at1000);
     });
 
@@ -243,13 +248,13 @@ describe("Credit Units (CU) System & calculateCu", () => {
 
     it("can be called through ModelRegistry instance", () => {
       const registry = new ModelRegistry(ALL_MODEL_DEFINITIONS);
-      const cu = registry.calculateCu("gemini-3.5-flash", {
+      const cu = registry.calculateCu("gemini-3.8-flash", {
         promptTokens: 1000,
         completionTokens: 1000,
       });
       expect(typeof cu).toBe("bigint");
-      // gemini-3.5-flash: cuBase=10, cuInPer1k=1, cuOutPer1k=4 -> 10 + 1 + 4 = 15n
-      expect(cu).toBe(15n);
+      // gemini-3.8-flash: cuBase=25, cuInPer1k=2, cuOutPer1k=6 -> 25 + 2 + 6 = 33n
+      expect(cu).toBe(33n);
     });
   });
 
