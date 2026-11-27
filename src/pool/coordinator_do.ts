@@ -23,6 +23,7 @@ import { commonsEnforcement, recordWouldDeny } from "./enforcement";
 import { nextProviderReset } from "../providers/config";
 import { Clock, systemClock } from "../utils/clock";
 import { Logger } from "../utils/logger";
+import { DEFAULT_MODEL_DEFINITIONS } from "../router/registry/catalog";
 import type { WorkerEnv } from "../worker/auth/index";
 
 export type CoordinatorKeyStatus =
@@ -267,6 +268,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         cu_served INTEGER NOT NULL DEFAULT 0,
         classification TEXT,
         effective_rpd INTEGER,
+        cooldown_until INTEGER,
+        rpd_exhausted_until INTEGER,
         PRIMARY KEY (key_id, model)
       );
       CREATE TABLE IF NOT EXISTS key_drain_history (
@@ -314,6 +317,19 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         v TEXT NOT NULL
       );
     `);
+    // Idempotent column upgrades for pre-v4.5 DO instances.
+    const kmsCols = new Set(
+      sql
+        .exec("PRAGMA table_info(key_model_stats)")
+        .toArray()
+        .map((r) => String(r.name ?? ""))
+    );
+    if (!kmsCols.has("cooldown_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN cooldown_until INTEGER");
+    }
+    if (!kmsCols.has("rpd_exhausted_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN rpd_exhausted_until INTEGER");
+    }
     this.schemaInitialized = true;
     return sql;
   }
@@ -458,6 +474,20 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       now
     );
 
+    // Clear expired per-model cooldowns / RPD exhaustion markers
+    sql.exec(
+      `UPDATE key_model_stats
+          SET cooldown_until = NULL
+        WHERE cooldown_until IS NOT NULL AND cooldown_until <= ?`,
+      now
+    );
+    sql.exec(
+      `UPDATE key_model_stats
+          SET rpd_exhausted_until = NULL
+        WHERE rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until <= ?`,
+      now
+    );
+
     // Roll minute buckets
     sql.exec(
       `UPDATE keys
@@ -518,7 +548,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       `UPDATE key_model_stats
           SET dispatches_today = 0,
               dispatches_communal = 0,
-              cu_served = 0
+              cu_served = 0,
+              rpd_exhausted_until = NULL
         WHERE key_id IN (SELECT key_id FROM keys WHERE day_bucket != ?)`,
       currentDay
     );
@@ -866,6 +897,10 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
 
     const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
 
     interface CandidateRow {
       key_id: string;
@@ -896,11 +931,26 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.minute_count < k.rpm_limit
               AND k.day_count < k.rpd_limit
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
     } else {
@@ -1008,11 +1058,26 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.minute_count < k.rpm_limit
               AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
     }
@@ -1414,16 +1479,30 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       } else if (norm === "rpd_exhausted" || norm === "rpm_limited" || norm === "cooldown") {
         const cooldownTarget =
           norm === "rpd_exhausted"
-            ? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
+            ? until ?? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
             : until ?? now + 60_000;
-        await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
-        if (hasDb) {
-          await db!
-            .prepare(
-              "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
-            )
-            .bind(now, keyId)
-            .run();
+
+        if (norm === "rpd_exhausted" && resolvedModel !== "default") {
+          sql.exec(
+            `UPDATE key_model_stats
+                SET rpd_exhausted_until = ?,
+                    cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            cooldownTarget,
+            cooldownTarget,
+            keyId,
+            resolvedModel
+          );
+        } else {
+          await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
+          if (hasDb) {
+            await db!
+              .prepare(
+                "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
+              )
+              .bind(now, keyId)
+              .run();
+          }
         }
         if (norm === "rpd_exhausted") {
           classificationResult = await this.evaluateKeyClassificationOnExhaustion(
