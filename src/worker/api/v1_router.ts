@@ -168,6 +168,13 @@ export const V1_ROUTE_TABLE: V1RouteEntry[] = [
     handler: async ({ request, env, ctx, routerHandler }) =>
       routerHandler.handle(request, env, ctx),
   },
+  // 12. Live API WebSocket Proxy
+  {
+    method: "GET",
+    path: "/v1beta/live",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
 ];
 
 /**
