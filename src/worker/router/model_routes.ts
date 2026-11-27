@@ -61,6 +61,10 @@ export class ModelRoutesHandler {
       parent: null,
       context_window: m.contextWindow,
       max_output_tokens: m.maxOutputTokens,
+      modality: m.modality ?? "chat",
+      rpm_limit: m.rpmLimit ?? null,
+      tpm_limit: m.tpmLimit ?? null,
+      rpd_limit: m.rpdLimit ?? null,
       capabilities: {
         supportsTools: m.supportsTools,
         supportsVision: m.supportsVision,
@@ -111,6 +115,10 @@ export class ModelRoutesHandler {
         parent: null,
         context_window: model.contextWindow,
         max_output_tokens: model.maxOutputTokens,
+        modality: model.modality ?? "chat",
+        rpm_limit: model.rpmLimit ?? null,
+        tpm_limit: model.tpmLimit ?? null,
+        rpd_limit: model.rpdLimit ?? null,
         capabilities: {
           supportsTools: model.supportsTools,
           supportsVision: model.supportsVision,
