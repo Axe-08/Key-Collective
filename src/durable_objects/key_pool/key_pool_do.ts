@@ -275,7 +275,9 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
   }
 
   public async ensureLoaded(): Promise<void> {
-    await this.alarmBootstrapPromise.catch(() => {});
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
     if (this.isLoaded) {
       return;
     }
@@ -363,7 +365,9 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
    * Called on first leasePrivate access and after key add/delete/pool-mode mutations.
    */
   public async reconcile(tenantId?: string): Promise<number> {
-    await this.alarmBootstrapPromise.catch(() => {});
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
     if (tenantId) {
       this.assertTenant(tenantId);
     }
@@ -1026,7 +1030,9 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
     estimateCu = 0,
     tenantId?: string
   ): Promise<PrivateKeyLease | null> {
-    await this.alarmBootstrapPromise.catch(() => {});
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
     if (!provider || provider.trim().length === 0) {
       throw new InvalidKeyError("Provider parameter cannot be empty");
     }
@@ -1120,6 +1126,93 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
   }
 
   /**
+   * Leases a specific PRIVATE (or stranded D-21) key by `keyId` for Layer-1 pinning (T-M2.3.2).
+   */
+  public async leasePrivateById(
+    keyId: string,
+    provider: string,
+    estimateCu = 0,
+    tenantId?: string
+  ): Promise<PrivateKeyLease | null> {
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
+    if (!keyId || !provider || provider.trim().length === 0) {
+      return null;
+    }
+    if (tenantId) {
+      this.assertTenant(tenantId);
+    }
+
+    const override = await this.getProviderOverride(provider);
+    if (override && override.state === "TRIPPED") {
+      return null;
+    }
+
+    await this.ensureLoaded();
+    if (!this.privateReconciled && this.env.DB && typeof this.env.DB.prepare === "function") {
+      await this.reconcile();
+    }
+
+    const candidate = this.keysMap.get(keyId);
+    if (!candidate || candidate.tenantId !== this.tenantId) {
+      return null;
+    }
+
+    const norm = provider.trim().toLowerCase();
+    const kp = candidate.provider.trim().toLowerCase();
+    const providerMatches =
+      kp === norm || (norm === "google" && kp === "gemini") || (norm === "gemini" && kp === "google");
+    if (!providerMatches) {
+      return null;
+    }
+
+    if (candidate.poolType === "COMMUNITY" && this.ownerHasCommunityPool) {
+      return null;
+    }
+
+    const now = this.now();
+    if (candidate.status === "COOLDOWN" && candidate.cooldownUntil && now >= candidate.cooldownUntil) {
+      candidate.status = "HEALTHY";
+      candidate.cooldownUntil = null;
+      this.keySelector.addKey(candidate);
+      await this.persistKeys();
+    }
+
+    const costBigInt = BigInt(Math.max(0, Math.floor(estimateCu)));
+    const selected = await this.keySelector.selectKey(provider, {
+      candidateKeys: [candidate],
+      throwOnExhausted: false,
+      costCu: costBigInt,
+    });
+    if (!selected) {
+      return null;
+    }
+
+    await this.rateLimiter.increment(selected.id, 0n);
+
+    const leaseId = "lease_priv_" + crypto.randomUUID();
+    const record: PrivateLeaseRecord = {
+      leaseId,
+      keyId: selected.id,
+      provider: selected.provider,
+      estimateCu: Math.max(0, Math.floor(estimateCu)),
+      createdAt: now,
+      settled: false,
+    };
+    this.leasesMap.set(leaseId, record);
+    await this.ctx.storage.put<PrivateLeaseRecord>(this.getLeaseStorageKey(leaseId), record);
+
+    return {
+      leaseId,
+      keyId: selected.id,
+      provider: selected.provider,
+      ownerTenantId: this.tenantId,
+      source: "private",
+    };
+  }
+
+  /**
    * Idempotently settles a private key lease and updates circuit breaker / key status.
    */
   public async settle(
@@ -1128,7 +1221,9 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
     cu = 0,
     until?: number
   ): Promise<PrivateSettleResult> {
-    await this.alarmBootstrapPromise.catch(() => {});
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
     if (!leaseId || leaseId.trim().length === 0) {
       return { settled: false, duplicate: false };
     }
@@ -1394,7 +1489,9 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
   // =========================================================================
 
   public async fetch(request: Request): Promise<Response> {
-    await this.alarmBootstrapPromise.catch(() => {});
+    await this.alarmBootstrapPromise.catch((err) => {
+      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+    });
     const url = new URL(request.url);
     if (url.pathname === "/__test__/clock") {
       if (request.method === "POST") {
