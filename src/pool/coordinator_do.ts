@@ -1104,11 +1104,26 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                   AND k.minute_count < k.rpm_limit
                   AND k.day_count < k.rpd_limit
                   AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                         )
+                    )
+                  )
                 ORDER BY k.key_id ASC`,
               req.tenant,
               now,
               providerFilter,
-              providerFilter
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
             )
             .toArray();
         } else {
@@ -1125,11 +1140,26 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                   AND k.minute_count < k.rpm_limit
                   AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
                   AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                         )
+                    )
+                  )
                 ORDER BY k.key_id ASC`,
               req.tenant,
               now,
               providerFilter,
-              providerFilter
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
             )
             .toArray();
         }
@@ -1510,6 +1540,18 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             resolvedModel,
             ownerTenantId,
             now
+          );
+        }
+      } else if (norm === "upstream_error") {
+        if (resolvedModel !== "default") {
+          const shortCooldown = until ?? now + 15_000;
+          sql.exec(
+            `UPDATE key_model_stats
+                SET cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            shortCooldown,
+            keyId,
+            resolvedModel
           );
         }
       } else if (norm === "model_unavailable") {
