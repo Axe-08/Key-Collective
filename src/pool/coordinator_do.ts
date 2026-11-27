@@ -24,6 +24,8 @@ import { nextProviderReset } from "../providers/config";
 import { Clock, systemClock } from "../utils/clock";
 import { Logger } from "../utils/logger";
 import { DEFAULT_MODEL_DEFINITIONS } from "../router/registry/catalog";
+import { BUCKET_MS, WINDOW_MS, detectCoTrippingClusters } from "./co_tripping";
+import { ClusterRepository } from "../storage/repositories/clusters";
 import type { WorkerEnv } from "../worker/auth/index";
 
 export type CoordinatorKeyStatus =
@@ -62,6 +64,7 @@ export interface CoordinatorLease {
   ownerTenantId: string;
   provider: string;
   source: "own_community" | "borrowed";
+  clusterSize?: number;
 }
 
 export interface CoordinatorKeyClassificationResult {
@@ -315,6 +318,24 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       CREATE TABLE IF NOT EXISTS meta (
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS trip_windows (
+        key_id TEXT NOT NULL,
+        window_id INTEGER NOT NULL,
+        bitset INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (key_id, window_id)
+      );
+      CREATE TABLE IF NOT EXISTS key_clusters (
+        key_id TEXT PRIMARY KEY,
+        cluster_id TEXT NOT NULL,
+        cluster_size INTEGER NOT NULL,
+        shared_rpm_cap INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cluster_minute_counts (
+        cluster_id TEXT PRIMARY KEY,
+        minute INTEGER NOT NULL,
+        minute_count INTEGER NOT NULL DEFAULT 0
       );
     `);
     // Idempotent column upgrades for pre-v4.5 DO instances.
@@ -1206,6 +1227,47 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       debt_cu: toSafeInt(r.debt_cu ?? 0),
     }));
 
+    // ADR-006: Filter out keys belonging to a cluster whose shared RPM cap is exhausted this minute
+    const currentMinute = Math.floor(now / 60_000);
+    const clusterByKey = new Map<
+      string,
+      { clusterId: string; clusterSize: number; sharedRpmCap: number }
+    >();
+    const clusterRows = sql
+      .exec("SELECT key_id, cluster_id, cluster_size, shared_rpm_cap FROM key_clusters")
+      .toArray();
+    for (const cr of clusterRows) {
+      if (typeof cr.key_id === "string" && typeof cr.cluster_id === "string") {
+        clusterByKey.set(cr.key_id, {
+          clusterId: cr.cluster_id,
+          clusterSize: toSafeInt(cr.cluster_size),
+          sharedRpmCap: Math.max(1, toSafeInt(cr.shared_rpm_cap)),
+        });
+      }
+    }
+    if (clusterByKey.size > 0) {
+      const clusterCounts = new Map<string, number>();
+      const cmRows = sql
+        .exec(
+          "SELECT cluster_id, minute_count FROM cluster_minute_counts WHERE minute = ?",
+          currentMinute
+        )
+        .toArray();
+      for (const cm of cmRows) {
+        if (typeof cm.cluster_id === "string") {
+          clusterCounts.set(cm.cluster_id, toSafeInt(cm.minute_count));
+        }
+      }
+      candidates = candidates.filter((c) => {
+        const cl = clusterByKey.get(c.key_id);
+        if (!cl) return true;
+        return (clusterCounts.get(cl.clusterId) ?? 0) < cl.sharedRpmCap;
+      });
+      if (candidates.length === 0) {
+        return null;
+      }
+    }
+
     const cappedOwners = new Set<string>();
     let shareCapPct = 100;
     let shareCapMode: "observe" | "enforce" = "observe";
@@ -1330,12 +1392,30 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       now
     );
 
+    const chosenCluster = clusterByKey.get(chosen.key_id);
+    if (chosenCluster) {
+      sql.exec(
+        `INSERT INTO cluster_minute_counts (cluster_id, minute, minute_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(cluster_id) DO UPDATE SET
+           minute = excluded.minute,
+           minute_count = CASE
+             WHEN cluster_minute_counts.minute = excluded.minute
+             THEN cluster_minute_counts.minute_count + 1
+             ELSE 1
+           END`,
+        chosenCluster.clusterId,
+        currentMinute
+      );
+    }
+
     return {
       leaseId,
       keyId: chosen.key_id,
       ownerTenantId: chosen.owner,
       provider: chosen.provider,
       source: req.ownOnly ? "own_community" : "borrowed",
+      ...(chosenCluster ? { clusterSize: chosenCluster.clusterSize } : {}),
     };
   }
 
@@ -1665,6 +1745,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               .run();
           }
         }
+        this.recordTrip429(keyId, now);
         if (norm === "rpd_exhausted") {
           classificationResult = await this.evaluateKeyClassificationOnExhaustion(
             keyId,
@@ -2382,6 +2463,135 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
   }
 
   /**
+   * ADR-006 (T-M5.4.2): Records a 429 trip bit into the current 5-minute window's 30x10s bitset.
+   */
+  public recordTrip429(keyId: string, timestampMs = this.clock.now()): void {
+    const sql = this.ensureSchema();
+    const windowId = Math.floor(timestampMs / WINDOW_MS);
+    const bucket = Math.min(
+      29,
+      Math.max(0, Math.floor((timestampMs % WINDOW_MS) / BUCKET_MS))
+    );
+    const bit = 1 << bucket;
+    sql.exec(
+      `INSERT INTO trip_windows (key_id, window_id, bitset)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key_id, window_id) DO UPDATE SET
+         bitset = trip_windows.bitset | excluded.bitset`,
+      keyId,
+      windowId,
+      bit
+    );
+  }
+
+  /**
+   * ADR-006 (T-M5.4.2): Detects co-tripping key clusters across >= 3 5-minute windows
+   * and updates both DO `key_clusters` and D1 `quota_clusters`.
+   */
+  public async runCoTrippingDetection(now = this.clock.now()): Promise<void> {
+    const sql = this.ensureSchema();
+    const currentWindowId = Math.floor(now / WINDOW_MS);
+    sql.exec("DELETE FROM trip_windows WHERE window_id < ?", currentWindowId - 6);
+
+    const rows = sql
+      .exec(
+        `SELECT key_id, window_id, bitset
+           FROM trip_windows
+          WHERE window_id >= ?
+          ORDER BY window_id ASC`,
+        currentWindowId - 4
+      )
+      .toArray();
+
+    const byWindow = new Map<number, Map<string, number>>();
+    for (const r of rows) {
+      const winId = Number(r.window_id);
+      const keyId = String(r.key_id ?? "");
+      const bitset = Number(r.bitset ?? 0);
+      if (!keyId || bitset === 0) continue;
+      let winMap = byWindow.get(winId);
+      if (!winMap) {
+        winMap = new Map<string, number>();
+        byWindow.set(winId, winMap);
+      }
+      winMap.set(keyId, bitset);
+    }
+
+    const activeRow = sql
+      .exec("SELECT COUNT(*) AS cnt FROM keys WHERE status != 'REVOKED'")
+      .toArray()[0];
+    const totalActiveKeys = Number(activeRow?.cnt ?? 0);
+    const windows = Array.from(byWindow.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, m]) => m);
+
+    const detected = detectCoTrippingClusters(windows, totalActiveKeys);
+    if (detected.length === 0) {
+      return;
+    }
+
+    const provider = this.getMeta("provider") ?? "google";
+    const clusterRepo =
+      this.env?.DB && typeof this.env.DB.prepare === "function"
+        ? new ClusterRepository(this.env.DB)
+        : null;
+
+    for (const memberIds of detected) {
+      if (memberIds.length < 2) continue;
+      const clusterId = `cl_${memberIds[0]}`;
+      let minRpm = 30;
+      const members: Array<{ keyId: string; tenantId: string }> = [];
+
+      for (const kId of memberIds) {
+        const kRow = sql
+          .exec("SELECT owner, rpm_limit FROM keys WHERE key_id = ?", kId)
+          .toArray()[0];
+        if (kRow && typeof kRow.owner === "string") {
+          const rpm = Math.max(1, Number(kRow.rpm_limit ?? 30));
+          if (rpm < minRpm) minRpm = rpm;
+          members.push({ keyId: kId, tenantId: kRow.owner });
+        }
+      }
+
+      if (members.length < 2) continue;
+
+      for (const m of members) {
+        sql.exec(
+          `INSERT INTO key_clusters (key_id, cluster_id, cluster_size, shared_rpm_cap, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(key_id) DO UPDATE SET
+             cluster_id = excluded.cluster_id,
+             cluster_size = excluded.cluster_size,
+             shared_rpm_cap = excluded.shared_rpm_cap,
+             updated_at = excluded.updated_at`,
+          m.keyId,
+          clusterId,
+          members.length,
+          minRpm,
+          now
+        );
+      }
+
+      if (clusterRepo) {
+        await clusterRepo
+          .upsertCluster({
+            clusterId,
+            provider,
+            sharedRpmCap: minRpm,
+            updatedAt: now,
+            members,
+          })
+          .catch((err: unknown) => {
+            this.log("co_tripping").warn("cluster_d1_sync_failed", {
+              clusterId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    }
+  }
+
+  /**
    * 60-second alarm:
    * - Promotes OBSERVATION keys past `observation_until`
    * - Reactivates COOLDOWN keys past `reactivate_at`
@@ -2395,6 +2605,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     await this.promoteObservationKeys(false, now);
     await this.promoteAndResetBuckets(now);
+    await this.runCoTrippingDetection(now);
 
     // Prune expired brakes and old borrower_window / owner_service_window / settled_leases / latency_samples
     sql.exec("DELETE FROM brakes WHERE until <= ?", now);
