@@ -7,6 +7,10 @@
  */
 
 import { ApiKeyRepository } from "../../../../storage/repositories/api_keys/repository";
+import {
+  ClusterRepository,
+  type KeyClusterSummary,
+} from "../../../../storage/repositories/clusters";
 import type { WorkerEnv } from "../../../auth/index";
 import { normaliseKeyStatus, normalisePoolType } from "../../../../contracts/keys";
 import { toEpochMs } from "../../../../utils/time";
@@ -35,6 +39,8 @@ export interface FormattedKeyItem {
   dispatches_communal: number;
   tenant_id?: string;
   is_owner: boolean;
+  quota_cluster_id?: string | null;
+  cluster_size?: number | null;
 }
 
 interface ApiKeyRow {
@@ -158,9 +164,33 @@ export async function handleGetKeys(
     }
   }
 
+  const clusterMap = new Map<string, KeyClusterSummary>();
+  try {
+    const clusterRepo = new ClusterRepository(env.DB);
+    if (isGlobal) {
+      const allClusters = await clusterRepo.listClusters();
+      for (const c of allClusters) {
+        for (const m of c.members) {
+          clusterMap.set(m.keyId, {
+            clusterId: c.clusterId,
+            clusterSize: c.clusterSize,
+          });
+        }
+      }
+    } else {
+      const tenantClusters = await clusterRepo.getKeyClustersForTenant(tenantId);
+      for (const [kId, summary] of tenantClusters.entries()) {
+        clusterMap.set(kId, summary);
+      }
+    }
+  } catch (err: unknown) {
+    logger.warn("key_clusters_read_failed", { error: err });
+  }
+
   const formattedKeys: FormattedKeyItem[] = rows.map((row) => {
     const metric = metricsMap.get(row.id);
     const coordEntry = coordCounterMap.get(row.id);
+    const clusterInfo = clusterMap.get(row.id);
     const normStatus = normaliseKeyStatus(row.status, row.community_routing_status);
 
     const isOwner = isGlobal ? true : row.tenant_id === tenantId;
@@ -197,8 +227,17 @@ export async function handleGetKeys(
           : null,
       dispatches_today: coordEntry?.dispatchedToday ?? 0,
       dispatches_communal: coordEntry?.dispatchedCommunal ?? 0,
+      ...(clusterInfo && clusterInfo.clusterSize > 1
+        ? {
+            quota_cluster_id: clusterInfo.clusterId,
+            cluster_size: clusterInfo.clusterSize,
+          }
+        : {}),
       ...(isGlobal ? { tenant_id: row.tenant_id } : {}),
       is_owner: isOwner,
+      ...(clusterInfo
+        ? { quota_cluster_id: clusterInfo.clusterId, cluster_size: clusterInfo.clusterSize }
+        : {}),
     };
 
     return formattedKey;
