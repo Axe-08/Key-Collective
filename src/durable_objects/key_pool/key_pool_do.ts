@@ -276,7 +276,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
 
   public async ensureLoaded(): Promise<void> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     if (this.isLoaded) {
       return;
@@ -366,7 +369,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
    */
   public async reconcile(tenantId?: string): Promise<number> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     if (tenantId) {
       this.assertTenant(tenantId);
@@ -1031,7 +1037,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
     tenantId?: string
   ): Promise<PrivateKeyLease | null> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     if (!provider || provider.trim().length === 0) {
       throw new InvalidKeyError("Provider parameter cannot be empty");
@@ -1135,7 +1144,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
     tenantId?: string
   ): Promise<PrivateKeyLease | null> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     if (!keyId || !provider || provider.trim().length === 0) {
       return null;
@@ -1222,7 +1234,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
     until?: number
   ): Promise<PrivateSettleResult> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     if (!leaseId || leaseId.trim().length === 0) {
       return { settled: false, duplicate: false };
@@ -1490,7 +1505,10 @@ export class KeyPoolDO extends DurableObject<KeyPoolDOEnv> implements KeyPoolCon
 
   public async fetch(request: Request): Promise<Response> {
     await this.alarmBootstrapPromise.catch((err) => {
-      console.warn("[key_pool_do] alarmBootstrap failed:", err);
+      new Logger({ traceId: "alarm-bootstrap", tenantId: this.tenantId }).warn(
+        "alarmBootstrap failed",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     });
     const url = new URL(request.url);
     if (url.pathname === "/__test__/clock") {

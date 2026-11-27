@@ -27,6 +27,7 @@ import {
   type CoordinatorSettleResult,
 } from "../../pool/coordinator_do";
 import { commonsEnforcement, recordWouldDeny } from "../../pool/enforcement";
+import { Logger } from "../../utils/logger";
 import {
   EyeForEyeError,
   ProviderUnavailableError,
@@ -425,7 +426,10 @@ export class LeaseOrchestrator implements LeaseProvider {
         try {
           standing = await quotaStub.standing(ctx.tenantId);
         } catch (err) {
-          console.warn("[lease_orchestrator] failed to read TenantQuota standing:", err);
+          new Logger({ traceId: "lease-orchestrator", tenantId: ctx.tenantId }).warn(
+            "failed to read TenantQuota standing",
+            { error: err instanceof Error ? err.message : String(err) }
+          );
         }
         if (standing && standing.jailStatus === "HARD_JAIL") {
           const mode = commonsEnforcement("jail", ctx.env);

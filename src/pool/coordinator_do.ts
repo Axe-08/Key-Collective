@@ -1435,7 +1435,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     }
 
     const borrowedInt = isOwn ? 0 : 1;
-    const estCu = req.estimateCu !== undefined ? Number(req.estimateCu) || 0 : 0;
+    const estCu = req.estimateCu !== undefined ? parseInt(String(req.estimateCu), 10) || 0 : 0;
     const leaseModel = requestedModel ?? "default";
     const leaseId = `lease_${now.toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
 
