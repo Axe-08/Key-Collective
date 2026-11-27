@@ -30,6 +30,7 @@ import { commonsEnforcement, recordWouldDeny } from "../../pool/enforcement";
 import {
   EyeForEyeError,
   ProviderUnavailableError,
+  PinnedKeyUnavailableError,
   QuotaJailError,
 } from "../../errors/routing_errors";
 import { isWithinProviderResetWindow } from "../../providers/config";
@@ -77,6 +78,12 @@ interface KeyPoolRpcStub {
     estimateCu?: number | bigint,
     tenantId?: string
   ): Promise<PrivateKeyLease | null>;
+  leasePrivateById?(
+    keyId: string,
+    provider: string,
+    estimateCu?: number | bigint,
+    tenantId?: string
+  ): Promise<PrivateKeyLease | null>;
   settle?(
     leaseId: string,
     outcome: PrivateLeaseOutcome,
@@ -87,6 +94,14 @@ interface KeyPoolRpcStub {
 
 interface CoordinatorRpcStub {
   lease?(req: CoordinatorLeaseRequest): Promise<CoordinatorLease | null>;
+  leaseSpecific?(req: {
+    keyId: string;
+    tenant: string;
+    provider?: string;
+    estimateCu?: number | bigint;
+    model?: string;
+    allowBorrowed?: boolean;
+  }): Promise<CoordinatorLease | null>;
   settle?(
     leaseId: string,
     status: string,
@@ -357,6 +372,102 @@ export class LeaseOrchestrator implements LeaseProvider {
     }
 
     return null;
+  }
+
+  /**
+   * Acquires a lease on a specific pinned key for Layer-1 interaction affinity (T-M2.3.3).
+   * Enforces TenantQuotaDO HARD_JAIL & communityPool rights for borrowed keys, throwing
+   * `PinnedKeyUnavailableError` (409 interaction_key_unavailable) if the key cannot be leased.
+   */
+  public async acquirePinned(
+    keyId: string,
+    provider: string,
+    ctx: LeaseAcquireContext
+  ): Promise<Lease> {
+    const canonProvider = canonicalCoordinatorProvider(provider);
+    const estCu = Number(ctx.estimateCu ?? 0);
+
+    const keyPoolStub = this.getKeyPoolStub(ctx.tenantId, ctx.env);
+    if (keyPoolStub && typeof keyPoolStub.leasePrivateById === "function") {
+      const privateLease = await keyPoolStub.leasePrivateById(
+        keyId,
+        canonProvider,
+        estCu,
+        ctx.tenantId
+      );
+      if (privateLease) {
+        return {
+          leaseId: privateLease.leaseId,
+          keyId: privateLease.keyId,
+          source: "private",
+          ownerTenantId: privateLease.ownerTenantId,
+          provider: privateLease.provider,
+        };
+      }
+    }
+
+    const coordStub = this.getCoordinatorStub(canonProvider, ctx.env);
+    if (!coordStub || typeof coordStub.leaseSpecific !== "function") {
+      throw new PinnedKeyUnavailableError(
+        "The API key pinned to this interaction is temporarily unavailable.",
+        { keyId, reason: "coordinator_unavailable" }
+      );
+    }
+
+    const rights = await this.resolveRights(ctx);
+    let allowBorrowed = rights.communityPool;
+    let commonsNotice: string | undefined;
+
+    if (allowBorrowed) {
+      const quotaStub = this.getTenantQuotaStub(ctx.tenantId, ctx.env);
+      if (quotaStub && typeof quotaStub.standing === "function") {
+        let standing: Awaited<ReturnType<NonNullable<TenantQuotaRpcStub["standing"]>>> | null = null;
+        try {
+          standing = await quotaStub.standing(ctx.tenantId);
+        } catch (err) {
+          console.warn("[lease_orchestrator] failed to read TenantQuota standing:", err);
+        }
+        if (standing && standing.jailStatus === "HARD_JAIL") {
+          const mode = commonsEnforcement("jail", ctx.env);
+          if (mode === "enforce") {
+            allowBorrowed = false;
+          } else {
+            await recordWouldDeny(
+              "jail",
+              ctx.tenantId,
+              `debt=${standing.communityDebtCu} contributed_24h=${standing.contributedCu24h}`,
+              ctx.env
+            );
+            commonsNotice = "quota_jail";
+          }
+        }
+      }
+    }
+
+    const specificLease = await coordStub.leaseSpecific({
+      keyId,
+      tenant: ctx.tenantId,
+      provider: canonProvider,
+      estimateCu: estCu,
+      ...(ctx.model ? { model: ctx.model } : {}),
+      allowBorrowed,
+    });
+
+    if (!specificLease) {
+      throw new PinnedKeyUnavailableError(
+        "The API key pinned to this interaction is temporarily unavailable or exhausted.",
+        { keyId }
+      );
+    }
+
+    return {
+      leaseId: specificLease.leaseId,
+      keyId: specificLease.keyId,
+      source: specificLease.source,
+      ownerTenantId: specificLease.ownerTenantId,
+      provider: specificLease.provider,
+      ...(specificLease.source === "borrowed" && commonsNotice ? { commonsNotice } : {}),
+    };
   }
 
   public async settle(

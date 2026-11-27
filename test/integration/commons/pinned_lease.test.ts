@@ -58,6 +58,27 @@ describe("Pinned Key Leasing (T-M2.3.1 - T-M2.3.3)", () => {
       plaintext: "AIzaPinnedBorrowerOwnKey789",
     });
 
+    const coord = workerEnv.POOL_COORDINATOR!.get(
+      workerEnv.POOL_COORDINATOR!.idFromName("pool:google")
+    ) as unknown as {
+      upsertKey(input: {
+        keyId: string;
+        owner: string;
+        provider: string;
+        status: string;
+        rpmLimit: number;
+        rpdLimit: number;
+      }): Promise<void>;
+    };
+    await coord.upsertKey({
+      keyId: lenderKey.id,
+      owner: lender.id,
+      provider: "google",
+      status: "ACTIVE",
+      rpmLimit: 15,
+      rpdLimit: 500,
+    });
+
     const lease = await orchestrator.acquirePinned(lenderKey.id, "google", {
       tenantId: borrower.id,
       env: workerEnv,
