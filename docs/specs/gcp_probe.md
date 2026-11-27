@@ -85,3 +85,35 @@ In late 2024 / 2025, Google AI Studio began issuing scoped OAuth2 / service toke
    - Retain existing `project_hash_registry` schema and probe logic for legacy `AIzaSy...` keys.
    - See [ADR-006: Modern Google AI Studio Scoped Tokens (`AQ.`) & Runtime Quota Co-Tripping Detection](file:///home/akshit/Projects/Key%20Collective/docs/adr/006-modern-aq-key-quota-clustering.md) for the runtime telemetric cluster inference roadmap.
 
+---
+
+## Addendum (2026-11-27): `AIza` Keys Returning `403 ACCESS_DENIED` Without Project Metadata
+
+Independent live probing against 17 working `AIza...` keys (`HTTP 200` on `/v1beta/models`, `:generateContent`, `/v1beta/openai/chat/completions`, and `/v1beta/interactions`) revealed that Google Cloud API Gateway now returns **`403 PERMISSION_DENIED`** with `ErrorInfo.reason = "ACCESS_DENIED"` and **zero** `consumer`, `containerInfo`, `Help`, or `ResourceInfo` fields on both `translation.googleapis.com/language/translate/v2` and `youtube.googleapis.com/youtube/v3/videos`:
+
+```json
+{
+  "error": {
+    "code": 403,
+    "message": "Permission denied on the service.",
+    "status": "PERMISSION_DENIED",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "ACCESS_DENIED",
+        "domain": "googleapis.com",
+        "metadata": { "service": "translate.googleapis.com" }
+      }
+    ]
+  }
+}
+```
+
+### Operational Impact
+- `forceErrorGcpProbe` returns `{ unavailable: "no_project_in_response" }` for these `AIza` keys, which caused `POST /api/keys` (`COMMUNITY`) to reject valid keys with `422 project_unverifiable` while `AQ.` keys bypassed the probe via `null`.
+- **v4.5 Resolution:** Treat `no_project_in_response` as `projectHash = null` (matching `AQ.` handling), retain `project_hash_registry` enforcement whenever `projects/<NUM>` *is* disclosed, and enforce project dedup via ADR-006 runtime quota co-tripping detection.
+
+### Live Model Visibility Snapshot (2026-11-27)
+- **Google `/v1beta/models` (65 models):** `gemma-4-26b-a4b-it`, `gemma-4-31b-it`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3-flash-preview`, `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-3.1-flash-tts-preview`, `gemini-3.5-transcribe`, `gemini-embedding-001`, `gemini-embedding-2`, `gemini-decision-1`, `gemini-3.8-live`, `gemini-3.8-live-extended-thinking`, `gemini-3.5-transcribe-live`, `gemini-2.5-flash-native-audio-latest`, `lyria-realtime-exp`.
+- **Groq `/openai/v1/models` (11 models):** `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`, `whisper-large-v3-turbo`, `whisper-large-v3`, `canopylabs/orpheus-v1-english`, `canopylabs/orpheus-arabic-saudi`, `meta-llama/llama-prompt-guard-2-22m`, `meta-llama/llama-prompt-guard-2-86m`, `openai/gpt-oss-safeguard-20b`, `allam-2-7b`.
+

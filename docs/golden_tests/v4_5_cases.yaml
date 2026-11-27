@@ -1,0 +1,292 @@
+version: "4.5"
+suite: "Key Collective v4.5 — Multi-Surface Free-Tier Gemini & Groq Golden Eval Cases"
+date: "2026-11-27"
+governing_spec: "docs/specs/PRD_v4_5.md"
+testing_plan: "docs/specs/QA/v4_5_edd_testing_plan.md"
+
+cases:
+  - id: "TC-V45-01"
+    milestone: "M0"
+    ac: "AC-16"
+    description: "Full repository quality gate completes cleanly with zero failures and zero Miniflare hangs"
+    command: "npm run gate"
+    expected:
+      exit_code: 0
+      test_workers_hangs: false
+      get_keys_degraded_passed: true
+
+  - id: "TC-V45-02"
+    milestone: "M1"
+    ac: "AC-17"
+    description: "AIza key returning 403 ACCESS_DENIED without consumer registers in COMMUNITY pool with null project hash"
+    input:
+      provider: "google"
+      key_prefix: "AIza"
+      pool_type: "COMMUNITY"
+      probe_response:
+        status: 403
+        error_reason: "ACCESS_DENIED"
+        consumer: null
+    expected:
+      http_status: 201
+      provider_project_hash: null
+
+  - id: "TC-V45-03"
+    milestone: "M1"
+    ac: "AC-18"
+    description: "429 RPD exhaustion isolates to (key_id, model) and evaluates drain state against model rpdLimit"
+    input:
+      provider: "google"
+      model: "gemini-3.8-flash"
+      model_rpd_limit: 20
+      dispatches_today: 20
+      outcome: "rpd_exhausted"
+    expected:
+      key_model_cooled_down: "gemini-3.8-flash"
+      sibling_models_available: ["gemini-3.5-flash-lite", "gemma-4-31b-it"]
+      drain_state: "OK"
+      classification_not: "EXTERNALLY_DRAINED"
+
+  - id: "TC-V45-04"
+    milestone: "M1"
+    ac: "AC-19"
+    description: "TPM-aware auto routing prefers Gemma 4 / Groq for <=12K tokens and Flash-Lite for >12K tokens"
+    scenarios:
+      - name: "small_prompt"
+        estimated_prompt_tokens: 2000
+        expected_first_tier_providers_or_models: ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+        excluded_before_exhaustion: ["gemini-4-hydrogen", "gemini-3.8-flash"]
+      - name: "large_prompt_exceeds_gemma_and_groq_tpm"
+        estimated_prompt_tokens: 25000
+        expected_selected_model: "gemini-3.5-flash-lite"
+        excluded_models: ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
+
+  - id: "TC-V45-05"
+    milestone: "M1"
+    ac: "AC-19"
+    description: "coder-high skips 0/0/0 Pro models and cascades through Hydrogen -> 3.8-flash -> Gemma 4 31B -> gpt-oss-120b"
+    input:
+      model_alias: "coder-high"
+    expected:
+      candidate_order: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemma-4-31b-it", "openai/gpt-oss-120b"]
+      must_not_include: ["gemini-3.1-pro-preview", "gemini-2.5-pro"]
+
+  - id: "TC-V45-06"
+    milestone: "M1"
+    ac: "AC-20"
+    description: "Classifier unwraps OpenAI-compat JSON array errors and extracts google.rpc.RetryInfo.retryDelay"
+    scenarios:
+      - name: "array_wrapped_503"
+        status: 503
+        body: '[{"error":{"code":503,"message":"experiencing high demand","status":"UNAVAILABLE"}}]'
+        expected_outcome: "upstream_error"
+        expected_should_fallback: true
+      - name: "retry_info_body_without_header"
+        status: 429
+        headers: {}
+        body: '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"16s"}]}}'
+        expected_outcome: "rpm_limited"
+        expected_retry_after_seconds: 16
+
+  - id: "TC-V45-07"
+    milestone: "M1"
+    ac: "AC-20"
+    description: "Google auth headers and native URL builder cleanly separate OpenAI-compat from native endpoints"
+    expected:
+      openai_compat_headers: ["authorization"]
+      openai_compat_forbidden_headers: ["x-goog-api-key"]
+      native_headers: ["x-goog-api-key"]
+      native_forbidden_headers: ["authorization"]
+      native_url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+
+  - id: "TC-V45-08"
+    milestone: "M1"
+    ac: "AC-21"
+    description: "Multi-turn tool calling preserves extra_content.google.thought_signature across streaming and non-streaming responses"
+    input:
+      turn1_tool_call_extra_content:
+        google:
+          thought_signature: "sig_opaque_abc123"
+    expected:
+      preserved_in_non_streaming_response: true
+      preserved_in_sse_chunks: true
+      forwarded_in_turn2_google_request: true
+      stripped_on_groq_fallback: true
+
+  - id: "TC-V45-09"
+    milestone: "M1"
+    ac: "AC-28"
+    description: "Base64 audio part in chat message uses bounded nominal token estimate instead of payload.length / 4"
+    input:
+      audio_base64_chars: 500000
+    expected:
+      estimated_tokens_lt: 5000
+      passes_context_window_gate: true
+
+  - id: "TC-V45-10"
+    milestone: "M1"
+    fr: "FR-29"
+    description: "Google proof-of-life probes flash-lite / gemma-4 first so 20-RPD models are never burned at key ingress"
+    expected:
+      probe_models_order: ["gemini-3.5-flash-lite", "gemma-4-26b-a4b-it"]
+      must_not_probe: ["gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-hydrogen"]
+
+  - id: "TC-V45-11"
+    milestone: "M2"
+    ac: "AC-22"
+    description: "Native :generateContent passthrough authenticates KC token and settles usageMetadata CU"
+    input:
+      path: "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+      auth_header: "x-goog-api-key: kc_proj_live_test"
+    expected:
+      http_status: 200
+      upstream_path: "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+      upstream_uses_leased_key_in_x_goog_api_key: true
+      response_has_candidates: true
+      cu_settled_gt_zero: true
+
+  - id: "TC-V45-12"
+    milestone: "M2"
+    ac: "AC-22"
+    description: "Native :streamGenerateContent relays SSE chunks and settles usageMetadata asynchronously"
+    input:
+      path: "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
+    expected:
+      http_status: 200
+      content_type_contains: "text/event-stream"
+      cu_settled_after_stream: true
+
+  - id: "TC-V45-13"
+    milestone: "M2"
+    ac: "AC-23"
+    description: "Interactions Layer 1 spreads new roots and pins POST/GET/DELETE and branches to creating keyId"
+    expected:
+      root1_key: "key_A"
+      root2_may_differ: true
+      followup_previous_interaction_id_uses_key: "key_A"
+      branch_from_root1_uses_key: "key_A"
+      get_interaction_uses_key: "key_A"
+      delete_interaction_uses_key: "key_A"
+
+  - id: "TC-V45-14"
+    milestone: "M2"
+    ac: "AC-23"
+    description: "Interactions pinning enforces tenant isolation and TenantQuotaDO debt/jail"
+    expected:
+      cross_tenant_get_status: 404
+      jailed_borrower_pinned_turn_status: 429
+      borrowed_pinned_turn_accrues_debt: true
+
+  - id: "TC-V45-15"
+    milestone: "M2"
+    ac: "AC-23"
+    description: "Layer 1 returns 409 interaction_key_unavailable when pinned key is RPD-exhausted or REVOKED"
+    expected:
+      http_status: 409
+      error_code: "interaction_key_unavailable"
+
+  - id: "TC-V45-16"
+    milestone: "M3"
+    ac: "AC-25"
+    description: "Embeddings endpoints route to gemini-embedding-001 / gemini-embedding-2 and debit bigint CU"
+    expected:
+      openai_embeddings_status: 200
+      native_embed_content_status: 200
+      cu_settled_bigint: true
+
+  - id: "TC-V45-17"
+    milestone: "M3"
+    ac: "AC-25"
+    description: "Decisions API routes to gemini-decision-1 and settles CU from input tokens + question count"
+    expected:
+      http_status: 200
+      response_contains_probabilities: true
+      cu_includes_question_weight: true
+
+  - id: "TC-V45-18"
+    milestone: "M4"
+    ac: "AC-26"
+    description: "POST /v1/audio/transcriptions routes to Groq Whisper and falls back to Google transcribe/flash-lite on 429"
+    expected:
+      primary_provider: "groq"
+      fallback_provider_on_429: "google"
+      http_status: 200
+      headers_include: ["x-kc-fallback-provider"]
+
+  - id: "TC-V45-19"
+    milestone: "M4"
+    ac: "AC-26"
+    description: "POST /v1/audio/speech routes to Groq Orpheus and translates to Google TTS native AUDIO output on 429"
+    expected:
+      primary_provider: "groq"
+      fallback_provider_on_429: "google"
+      http_status: 200
+      content_type_starts_with: "audio/"
+
+  - id: "TC-V45-20"
+    milestone: "M4"
+    ac: "AC-27"
+    description: "Cross-provider fallback fails honestly with 422 unsupported_fallback_capability when capabilities conflict"
+    scenarios:
+      - name: "pdf_input_no_google_keys"
+        expected_status: 422
+        expected_code: "unsupported_fallback_capability"
+      - name: "over_131k_context_no_google_keys"
+        expected_status: 422
+        expected_code: "unsupported_fallback_capability"
+
+  - id: "TC-V45-21"
+    milestone: "M4"
+    ac: "NFR-09"
+    description: "Oversized audio upload rejects with 413 before buffering into Worker memory"
+    expected:
+      http_status: 413
+
+  - id: "TC-V45-22"
+    milestone: "M5"
+    ac: "AC-24"
+    description: "Layer 2 virtual ID kc_int_* replays encrypted text turns onto key_B when key_A is revoked or RPD-exhausted"
+    expected:
+      client_returned_id_prefix: "kc_int_"
+      turn1_real_key: "key_A"
+      turn2_after_key_a_revoked_real_key: "key_B"
+      turn2_http_status: 200
+      client_id_unchanged: true
+
+  - id: "TC-V45-23"
+    milestone: "M5"
+    ac: "AC-29"
+    description: "ADR-006 Pearson correlation clusters co-tripping keys while ignoring global provider outages"
+    scenarios:
+      - name: "two_keys_co_trip_3_windows"
+        r_ij: 0.90
+        affected_pool_ratio: 0.10
+        expected_clustered: true
+        expected_credit_divisor: 2
+      - name: "global_outage_over_50_percent"
+        r_ij: 0.95
+        affected_pool_ratio: 0.70
+        expected_clustered: false
+
+  - id: "TC-V45-24"
+    milestone: "M6"
+    ac: "AC-30"
+    description: "Live API WebSocket proxy upgrades /v1beta/live, injects x-goog-api-key upstream, and settles CU on close"
+    expected:
+      upgrade_status: 101
+      client_receives_no_upstream_key: true
+      cu_settled_on_close: true
+
+  - id: "TC-V45-25"
+    milestone: "M2"
+    ac: "AC-23"
+    description: "Antigravity agent interactions (environment=remote, background=true) stay strictly Layer-1 pinned across GET polls and settle CU once on completion"
+    input:
+      agent: "antigravity-preview-latest"
+      environment: "remote"
+      background: true
+    expected:
+      post_status: 200
+      poll_pinned_to_creating_key: true
+      cu_settled_once_on_terminal_usage: true
+      never_l2_replayed_or_groq_fallback: true
