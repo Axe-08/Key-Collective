@@ -20,6 +20,7 @@ import {
   type UpstreamClient,
   type UpstreamChatRequest,
 } from "../../proxy/upstream/index";
+import { evaluateFallbackCompatibility } from "../../proxy/adapters/index";
 import type { ModelDef } from "../../types/models";
 import {
   DomainError,
@@ -28,6 +29,7 @@ import {
   isEyeForEyeError,
   QuotaJailError,
   isQuotaJailError,
+  UnsupportedFallbackCapabilityError,
   ProviderUnavailableError,
   FallbackExhaustedError,
   NoCapacityError,
@@ -115,6 +117,39 @@ export async function executeCascadeRouting(
     // skip remaining models of that same provider without re-querying the DOs.
     if (useLeases && emptyProviders.has(candidate.provider)) {
       continue;
+    }
+
+    if (i > 0) {
+      const msgJson = JSON.stringify(reqOptions.messages ?? "");
+      const hasPdfOrVideo = /data:(application\/pdf|video\/)/i.test(msgJson);
+      const hasAudio = /data:audio\//i.test(msgJson);
+      const hasImages = /data:image\/|image_url/i.test(msgJson) && !hasPdfOrVideo;
+      const estimatedTokens =
+        reqOptions.estimatedPromptTokens ?? Math.max(1, Math.ceil(msgJson.length / 4));
+      const compatProfile = {
+        estimatedTokens,
+        hasPdfOrVideo,
+        hasAudio,
+        hasImages,
+        requiresTools: Array.isArray(reqOptions.tools) && reqOptions.tools.length > 0,
+        requiresJsonSchema: false,
+        strictMode: false,
+        sourceProvider: candidatesToTry[0]?.provider,
+      };
+      const compat = evaluateFallbackCompatibility(compatProfile, candidate);
+      if (!compat.compatible) {
+        const hasLaterCompatible = candidatesToTry.slice(i + 1).some((later) =>
+          evaluateFallbackCompatibility(compatProfile, later).compatible
+        );
+        if (!hasLaterCompatible) {
+          throw new UnsupportedFallbackCapabilityError(compat.detail, {
+            reason: compat.reason,
+            targetModel: candidate.id,
+            targetProvider: candidate.provider,
+          });
+        }
+        continue;
+      }
     }
 
     let apiKey = reqOptions.apiKey;
