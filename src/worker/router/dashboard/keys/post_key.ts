@@ -126,8 +126,16 @@ export async function handlePostKeys(
   let projectHash: string | null = null;
   let inheritedVestingStartedAt: number | null = null;
   const probe = await forceErrorGcpProbe(rawKey, body.provider);
-  if (probe && "unavailable" in probe && body.pool_type === "COMMUNITY") {
-    return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+  if (probe && "unavailable" in probe) {
+    if (probe.unavailable === "no_project_in_response") {
+      new Logger({ traceId: "key-ingress", tenantId }).warn("gcp_probe_unavailable_fallback", {
+        provider: body.provider,
+        poolType: body.pool_type,
+        reason: probe.unavailable,
+      });
+    } else if (body.pool_type === "COMMUNITY") {
+      return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+    }
   }
   const ANTI_CYCLING_MS = 60 * 60 * 1000;
   let antiCyclingUntil: number | null = null;
@@ -199,7 +207,7 @@ export async function handlePostKeys(
   const keyId = `key_${body.provider}_${now.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   const label = body.label || `${body.provider}-key-${now.toString(36)}`;
   const rpmLimit = body.rpm_limit ?? (body.provider === "groq" ? 30 : 15);
-  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 14400 : 1500);
+  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 1000 : 500);
   const priority = body.priority ?? 0;
   const community = body.pool_type === "COMMUNITY";
   const keyPrefix = rawKey.slice(0, 8);

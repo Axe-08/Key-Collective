@@ -14,10 +14,10 @@ export type ProofOfLife = { ok: true } | { error: "key_no_quota" | "key_invalid"
 
 const PROBE_TIMEOUT_MS = 8_000;
 /** Primary fast Gemini model for ingress proof-of-life; verified to answer in <2.5s (PHASEF_PLAN §2). */
-export const PROOF_MODEL_GOOGLE = "gemini-3.5-flash";
+export const PROOF_MODEL_GOOGLE = "gemini-3.5-flash-lite";
 /** Production Groq model; verified to answer 200 with max_tokens: 1 (docs/specs/gcp_probe.md). */
 export const PROOF_MODEL_GROQ = "openai/gpt-oss-20b";
-const PROOF_MODELS_GOOGLE = [PROOF_MODEL_GOOGLE, "gemini-3.6-flash"] as const;
+const PROOF_MODELS_GOOGLE = [PROOF_MODEL_GOOGLE, "gemma-4-26b-a4b-it"] as const;
 
 const probeLogger = new Logger({ traceId: "key-ingress-probe", tenantId: "system" });
 
