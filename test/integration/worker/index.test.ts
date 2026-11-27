@@ -285,7 +285,7 @@ class MockD1PreparedStatement implements D1PreparedStatement {
 
     // INSERT INTO COST_LEDGER
     if (upper.includes("INSERT INTO COST_LEDGER")) {
-      if (this.boundParams.length === 17) {
+      if (this.boundParams.length >= 17) {
         const [
           id,
           request_id,

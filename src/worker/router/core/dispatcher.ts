@@ -27,6 +27,8 @@ import { handleDemoTokenRequest } from "../demo_routes";
 import { applyKcHeaders } from "../headers";
 import { NativeGeminiHandler } from "../native_gemini/index";
 import { InteractionsHandler } from "../interactions/index";
+import { EmbeddingsHandler } from "../utility/embeddings_handler";
+import { DecisionsHandler } from "../utility/decisions_handler";
 
 export interface DispatchParams {
   request: Request;
@@ -201,6 +203,50 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
           startTime
         )
       );
+    }
+
+    if (method === "POST" && pathname === "/v1/embeddings") {
+      const embHandler = new EmbeddingsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await embHandler.handleOpenAiEmbeddings(request, env, ctx, authContext)
+      );
+    }
+
+    const embedMatch = /^\/v1beta\/models\/([^/:]+):(embedContent|batchEmbedContents)$/.exec(
+      pathname
+    );
+    if (method === "POST" && embedMatch) {
+      const embHandler = new EmbeddingsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await embHandler.handleNativeEmbed(
+          request,
+          decodeURIComponent(embedMatch[1]),
+          embedMatch[2] as "embedContent" | "batchEmbedContents",
+          env,
+          ctx,
+          authContext
+        )
+      );
+    }
+
+    if (method === "POST" && pathname === "/v1beta/decisions") {
+      const decHandler = new DecisionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await decHandler.handle(request, env, ctx, authContext));
     }
 
     const nativeMatch = /^\/v1beta\/models\/([^/:]+):(generateContent|streamGenerateContent)$/.exec(
