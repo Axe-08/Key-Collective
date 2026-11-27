@@ -33,6 +33,7 @@ export const HOP_BY_HOP_HEADERS: readonly string[] = [
 export const CLIENT_AUTH_HEADERS: readonly string[] = [
   "authorization",
   "x-api-key",
+  "x-goog-api-key",
   "api-key",
   "proxy-authorization",
   "kc-token",
