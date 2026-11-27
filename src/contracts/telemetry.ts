@@ -3,6 +3,9 @@ export interface TokenUsage {
   completionTokens: number;
   cachedTokens?: number;
   reasoningTokens?: number;
+  questionCount?: number;
+  audioSeconds?: number;
+  audioOutputTokens?: number;
 }
 
 export interface TelemetryEvent {
