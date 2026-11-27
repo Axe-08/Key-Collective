@@ -26,7 +26,7 @@ export async function handleConsoleRequest(
   ) {
     const payload: HealthResponse = {
       status: "healthy",
-      version: "0.2.0",
+      version: "0.3.0",
       runtime: "cloudflare-workers",
       timestamp: new Date().toISOString(),
     };
