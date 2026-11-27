@@ -103,7 +103,7 @@ export function parseResetDurationSeconds(
   return null;
 }
 
-function parseErrorBody(body: unknown): Record<string, unknown> | null {
+function unwrapErrorRoot(body: unknown): Record<string, unknown> | null {
   let parsed: unknown = body;
   if (typeof body === "string") {
     const trimmed = body.trim();
@@ -115,11 +115,48 @@ function parseErrorBody(body: unknown): Record<string, unknown> | null {
       return null;
     }
   }
+  if (Array.isArray(parsed)) {
+    parsed = parsed[0];
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const root = parsed as Record<string, unknown>;
+  return parsed as Record<string, unknown>;
+}
+
+function parseErrorBody(body: unknown): Record<string, unknown> | null {
+  const root = unwrapErrorRoot(body);
+  if (!root) return null;
   return root.error && typeof root.error === "object" && !Array.isArray(root.error)
     ? (root.error as Record<string, unknown>)
     : root;
+}
+
+function getErrorDetails(body: unknown): unknown[] {
+  const root = unwrapErrorRoot(body);
+  if (!root) return [];
+  const errObj =
+    root.error && typeof root.error === "object" && !Array.isArray(root.error)
+      ? (root.error as Record<string, unknown>)
+      : root;
+  if (Array.isArray(errObj.details)) return errObj.details;
+  if (Array.isArray(root.details)) return root.details;
+  return [];
+}
+
+/**
+ * Extracts `google.rpc.RetryInfo.retryDelay` (e.g. `"16s"`) from a Gemini error body.
+ */
+function extractGeminiRetryDelaySeconds(body: unknown, nowMs: number): number | null {
+  for (const detail of getErrorDetails(body)) {
+    if (!detail || typeof detail !== "object") continue;
+    const d = detail as Record<string, unknown>;
+    const typeStr = typeof d["@type"] === "string" ? d["@type"] : "";
+    if (typeStr && !typeStr.includes("RetryInfo")) continue;
+    if (typeof d.retryDelay === "string") {
+      const parsed = parseResetDurationSeconds(d.retryDelay, nowMs);
+      if (parsed !== null && parsed > 0) return parsed;
+    }
+  }
+  return null;
 }
 
 const API_KEY_NOT_VALID = /API key not valid/i;
@@ -159,32 +196,16 @@ function isModelUnavailableBody(body: unknown): boolean {
 function hasGeminiPerDayQuotaViolation(body: unknown): boolean {
   if (!body) return false;
 
-  let parsed: unknown = body;
-  if (typeof body === "string") {
-    const trimmed = body.trim();
-    if (trimmed.length === 0) return false;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      // Fallback if body is raw text containing QuotaFailure and PerDay
-      return /QuotaFailure/i.test(trimmed) && /PerDay/i.test(trimmed);
-    }
+  const errObj = parseErrorBody(body);
+  if (!errObj) {
+    return (
+      typeof body === "string" &&
+      /QuotaFailure/i.test(body) &&
+      /PerDay/i.test(body)
+    );
   }
 
-  if (!parsed || typeof parsed !== "object") return false;
-  const root = parsed as Record<string, unknown>;
-  const errObj =
-    root.error && typeof root.error === "object"
-      ? (root.error as Record<string, unknown>)
-      : root;
-
-  const details = Array.isArray(errObj.details)
-    ? errObj.details
-    : Array.isArray(root.details)
-    ? root.details
-    : [];
-
-  for (const detail of details) {
+  for (const detail of getErrorDetails(body)) {
     if (!detail || typeof detail !== "object") continue;
     const d = detail as Record<string, unknown>;
     const typeStr = typeof d["@type"] === "string" ? d["@type"] : "";
@@ -246,7 +267,9 @@ export function classifyUpstreamResponse(
     if (hasGeminiPerDayQuotaViolation(input.body)) {
       const retryAfterRaw = getHeader(input.headers, "retry-after");
       const resetSec =
-        parseResetDurationSeconds(retryAfterRaw, nowMs) ?? DEFAULT_RPD_COOLDOWN_SECONDS;
+        parseResetDurationSeconds(retryAfterRaw, nowMs) ??
+        extractGeminiRetryDelaySeconds(input.body, nowMs) ??
+        DEFAULT_RPD_COOLDOWN_SECONDS;
       const effectiveSec = Math.max(ONE_HOUR_SECONDS + 1, resetSec);
       return {
         outcome: "rpd_exhausted",
@@ -274,11 +297,11 @@ export function classifyUpstreamResponse(
       }
     }
 
-    // 3. Other 429 -> rpm_limited (COOLDOWN for retry-after, default 60 s)
+    // 3. Other 429 -> rpm_limited (COOLDOWN for retry-after or RetryInfo.retryDelay, default 60 s)
     const retryAfterHeader = getHeader(input.headers, "retry-after");
     const retryAfterSeconds = retryAfterHeader
       ? parseResetDurationSeconds(retryAfterHeader, nowMs) ?? parseRetryAfter(retryAfterHeader)
-      : 60;
+      : extractGeminiRetryDelaySeconds(input.body, nowMs) ?? 60;
     return {
       outcome: "rpm_limited",
       retryAfterSeconds,
