@@ -39,7 +39,7 @@ describe("Pearson Co-Tripping Engine (T-M5.1.1 / T-M5.1.2, TC-V45-23)", () => {
       ]),
     ];
 
-    const clusters = detectCoTrippingClusters(windows, 5);
+    const clusters = detectCoTrippingClusters(windows, 6);
     expect(clusters).toHaveLength(1);
     expect(clusters[0].sort()).toEqual(["k1", "k2"]);
   });
