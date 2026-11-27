@@ -1,4 +1,4 @@
-# 🔑 Key Collective v4.0 (Community Capacity & Developer Platform)
+# 🔑 Key Collective v4.5 (Multimodal Commons & Developer Platform — Runtime `0.3.0`)
 
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-Strict%20Mode-blue.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers & Durable Objects](https://img.shields.io/badge/Cloudflare-Workers%20%26%20Durable%20Objects-orange.svg)](https://developers.cloudflare.com/workers/)
@@ -36,6 +36,11 @@ Key Collective is a **high-throughput, edge-native AI proxy, community capacity 
   - `SOFT_WARNING` ($0.50 < \text{Debt} / \text{Contributed} \le 1.00$): Multiplier frozen, warning surfaced.
   - `HARD_JAIL` ($\text{Debt} / \text{Contributed} > 1.00$): Clamped to probationary bounds (2 RPM / 50 RPD).
 - **Dedicated Interactive Playground & Developer Workbench:** Full-featured testing bench in the web console (`ui/src/lib/Playground.svelte`) with real-time SSE streaming inspection, latency profiling, dynamic model discovery via `/v1/models`, virtual client API keys, sub-caps, and responsive mobile navigation.
+- **v4.5 Multimodal Gateway (35 Free Tier Models):**
+  - **Native Google GenAI & Interactions:** `/v1beta/models/{model}:generateContent`, `:streamGenerateContent`, and stateful `/v1beta/interactions` (Layer-1 key pinning for `antigravity-preview-latest` `environment: "remote"` + Layer-2 `kc_int_*` encrypted turn-history replay).
+  - **Live WebSocket Proxy:** `GET /v1beta/live` (`Upgrade: websocket`) bridging `BidiGenerateContent` and `BidiGenerateMusic` with hidden `x-goog-api-key` injection and disconnect CU settlement.
+  - **Audio, Embeddings & Decisions:** `/v1/audio/transcriptions` (STT, 25 MiB limit), `/v1/audio/speech` (TTS WAV fallback), `/v1/embeddings`, `/v1beta/models/{model}:embedContent`, `/v1beta/decisions` (`gemini-decision-1`), and `422 unsupported_fallback_capability` strict compatibility headers.
+  - **ADR-006 Co-Tripping Clusters:** Automatic detection of keys sharing upstream Google Cloud project billing (`r >= 0.85`), shared cluster RPM caps, and `1 / clusterSize` lender CU credit division.
 
 ---
 
