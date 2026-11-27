@@ -82,6 +82,7 @@ describe("Notifications & Upstream Quarantine Alerts (WP-4.3 T-4.3.3)", () => {
       }),
     });
     expect(res.status).toBeGreaterThanOrEqual(500);
+    await res.body?.cancel();
 
     // Verify notification was stored in D1
     const notifs = await env.DB.prepare(
@@ -147,6 +148,7 @@ describe("Notifications & Upstream Quarantine Alerts (WP-4.3 T-4.3.3)", () => {
       }),
     });
     expect(res.status).toBeGreaterThanOrEqual(500);
+    await res.body?.cancel();
 
     // Verify notification was stored for the key owner
     const notifs = await env.DB.prepare(
