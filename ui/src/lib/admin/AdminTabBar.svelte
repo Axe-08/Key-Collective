@@ -4,7 +4,7 @@
     tenantsCount,
     trippedCircuitsCount,
   }: {
-    adminTab: 'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'audit' | 'velocity' | 'circuits';
+    adminTab: 'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'clusters' | 'audit' | 'velocity' | 'circuits';
     tenantsCount: number;
     trippedCircuitsCount: number;
   } = $props();
@@ -53,6 +53,16 @@
     >
       <span class="material-symbols-outlined text-[16px]">dns</span>
       <span>Providers</span>
+    </button>
+
+    <!-- Tab: Clusters -->
+    <button
+      type="button"
+      onclick={() => (adminTab = 'clusters')}
+      class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono text-xs transition-all cursor-pointer whitespace-nowrap {adminTab === 'clusters' ? 'bg-primary/15 text-primary border border-primary/30 font-semibold' : 'text-outline hover:text-on-surface hover:bg-surface-container/40'}"
+    >
+      <span class="material-symbols-outlined text-[16px]">workspaces</span>
+      <span>Clusters</span>
     </button>
 
     <!-- Tab: Audit Log -->
