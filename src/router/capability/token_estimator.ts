@@ -49,6 +49,20 @@ export function estimateTokens(input: unknown): number {
     if (input.type === "image_url" || input.type === "image") {
       return 800; // Standard nominal image tile token cost
     }
+    // Multimodal audio / binary inline & file parts
+    if (
+      input.type === "input_audio" ||
+      input.type === "audio" ||
+      input.type === "file_data" ||
+      "input_audio" in input ||
+      "audio" in input ||
+      "inlineData" in input ||
+      "inline_data" in input ||
+      "file_data" in input ||
+      "fileData" in input
+    ) {
+      return 1000; // Bounded nominal token cost for audio/binary payloads
+    }
     // Text part
     if (input.type === "text" && typeof input.text === "string") {
       return Math.max(1, Math.ceil(input.text.length / 4));
