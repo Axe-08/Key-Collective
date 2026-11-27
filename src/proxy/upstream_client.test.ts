@@ -158,18 +158,20 @@ describe("UpstreamClient", () => {
       }
     });
 
-    it("injects Google/Gemini key as x-goog-api-key and Authorization: Bearer", () => {
+    it("injects Google/Gemini key as Authorization: Bearer on OpenAI-compat and x-goog-api-key on native endpoints", () => {
       const gHeaders = rewriteHeaders("google", {}, "AIzaSyTestKey");
-      expect(gHeaders.get("x-goog-api-key")).toBe("AIzaSyTestKey");
       expect(gHeaders.get("authorization")).toBe("Bearer AIzaSyTestKey");
+      expect(gHeaders.has("x-goog-api-key")).toBe(false);
 
       const geminiHeaders = rewriteHeaders("gemini", {}, "AIzaSyTestKey");
-      expect(geminiHeaders.get("x-goog-api-key")).toBe("AIzaSyTestKey");
       expect(geminiHeaders.get("authorization")).toBe("Bearer AIzaSyTestKey");
+      expect(geminiHeaders.has("x-goog-api-key")).toBe(false);
 
-      const aqHeaders = rewriteHeaders("google", {}, "AQ.Ab8RN6TestAuthKey1234567890");
+      const aqHeaders = rewriteHeaders("google", {}, "AQ.Ab8RN6TestAuthKey1234567890", {
+        endpoint: ":generateContent",
+      });
       expect(aqHeaders.get("x-goog-api-key")).toBe("AQ.Ab8RN6TestAuthKey1234567890");
-      expect(aqHeaders.get("authorization")).toBe("Bearer AQ.Ab8RN6TestAuthKey1234567890");
+      expect(aqHeaders.has("authorization")).toBe(false);
     });
 
     it("enforces Content-Type: application/json if missing", () => {
@@ -234,7 +236,7 @@ describe("UpstreamClient", () => {
         "gemini-3.5-flash"
       );
       expect(url).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-3.5-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
       );
     });
 
@@ -580,7 +582,7 @@ describe("UpstreamClient", () => {
       let capturedGoogleKey = "";
       const mockFetch: typeof fetch = vi.fn().mockImplementation(async (_url, init) => {
         const headers = new Headers(init?.headers);
-        capturedGoogleKey = headers.get("x-goog-api-key") ?? "";
+        capturedGoogleKey = headers.get("authorization") ?? "";
         return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -595,7 +597,7 @@ describe("UpstreamClient", () => {
       });
 
       expect(keyResolver).not.toHaveBeenCalled();
-      expect(capturedGoogleKey).toBe("AQ.Ab8RN6DirectRawApiKeyProvided1234567890");
+      expect(capturedGoogleKey).toBe("Bearer AQ.Ab8RN6DirectRawApiKeyProvided1234567890");
     });
 
     it("records failure on KeyPool and sanitizes error message when upstream returns error status", async () => {

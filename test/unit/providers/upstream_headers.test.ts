@@ -30,3 +30,33 @@ describe("rewriteHeaders strips internal headers (T-F.1.2)", () => {
     expect(out.has("x-tenant-id")).toBe(false);
   });
 });
+
+describe("rewriteHeaders Google OpenAI-compat vs native auth (TC-V45-07)", () => {
+  it("sets ONLY Authorization: Bearer for Google OpenAI-compat routes", () => {
+    const outDefault = rewriteHeaders("google", {}, "AIzaTestKey");
+    expect(outDefault.get("authorization")).toBe("Bearer AIzaTestKey");
+    expect(outDefault.has("x-goog-api-key")).toBe(false);
+
+    const outChat = rewriteHeaders("gemini", {}, "AIzaTestKey", {
+      endpoint: "/chat/completions",
+    });
+    expect(outChat.get("authorization")).toBe("Bearer AIzaTestKey");
+    expect(outChat.has("x-goog-api-key")).toBe(false);
+  });
+
+  it("sets ONLY x-goog-api-key for Google native endpoints", () => {
+    const nativeEndpoints = [
+      ":generateContent",
+      ":streamGenerateContent",
+      ":embedContent",
+      "/interactions",
+      "decisions",
+      "/models/gemini-2.5-flash:generateContent",
+    ];
+    for (const endpoint of nativeEndpoints) {
+      const out = rewriteHeaders("google", {}, "AIzaTestKey", { endpoint });
+      expect(out.get("x-goog-api-key")).toBe("AIzaTestKey");
+      expect(out.has("authorization")).toBe(false);
+    }
+  });
+});
