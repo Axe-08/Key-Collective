@@ -25,6 +25,8 @@ import type { RouterHandlerOptions } from "../types";
 import type { RouterContextResolver } from "./resolver";
 import { handleDemoTokenRequest } from "../demo_routes";
 import { applyKcHeaders } from "../headers";
+import { NativeGeminiHandler } from "../native_gemini/index";
+import { InteractionsHandler } from "../interactions/index";
 
 export interface DispatchParams {
   request: Request;
@@ -199,6 +201,56 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
           startTime
         )
       );
+    }
+
+    const nativeMatch = /^\/v1beta\/models\/([^/:]+):(generateContent|streamGenerateContent)$/.exec(
+      pathname
+    );
+    if (method === "POST" && nativeMatch) {
+      const nativeHandler = new NativeGeminiHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await nativeHandler.handle(
+          request,
+          decodeURIComponent(nativeMatch[1]),
+          nativeMatch[2] === "streamGenerateContent",
+          env,
+          ctx,
+          authContext
+        )
+      );
+    }
+
+    if (method === "POST" && pathname === "/v1beta/interactions") {
+      const interactionsHandler = new InteractionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await interactionsHandler.handleCreate(request, env, ctx, authContext)
+      );
+    }
+
+    const interactionMatch = /^\/v1beta\/interactions\/([^/]+)$/.exec(pathname);
+    if (interactionMatch && (method === "GET" || method === "DELETE")) {
+      const interactionsHandler = new InteractionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      const interactionId = decodeURIComponent(interactionMatch[1]);
+      const res =
+        method === "GET"
+          ? await interactionsHandler.handleGet(interactionId, env, ctx, authContext)
+          : await interactionsHandler.handleDelete(interactionId, env, ctx, authContext);
+      return wrapResponse(res);
     }
 
     return wrapResponse(

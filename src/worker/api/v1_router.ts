@@ -110,6 +110,32 @@ export const V1_ROUTE_TABLE: V1RouteEntry[] = [
     handler: async ({ request, env, ctx, routerHandler }) =>
       routerHandler.handle(request, env, ctx),
   },
+  // 8. Native Gemini REST (:generateContent / :streamGenerateContent)
+  {
+    method: "POST",
+    path: /^\/v1beta\/models\/[^/:]+:(generateContent|streamGenerateContent)$/,
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  // 9. Interactions API (L1 & Managed Agents)
+  {
+    method: "POST",
+    path: "/v1beta/interactions",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  {
+    method: "GET",
+    path: /^\/v1beta\/interactions\/[^/]+$/,
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  {
+    method: "DELETE",
+    path: /^\/v1beta\/interactions\/[^/]+$/,
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
 ];
 
 /**

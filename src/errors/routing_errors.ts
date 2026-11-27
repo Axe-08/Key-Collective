@@ -655,5 +655,33 @@ export function isQuotaJailError(value: unknown): value is QuotaJailError {
   );
 }
 
+/**
+ * PinnedKeyUnavailableError (HTTP 409)
+ * Thrown when a Layer-1 pinned interaction key is exhausted, quarantined, in cooldown,
+ * or disallowed by borrower quota jail.
+ */
+export class PinnedKeyUnavailableError extends DomainError {
+  public override readonly name = "PinnedKeyUnavailableError";
+  public readonly keyId?: string;
+  public readonly reason?: string;
+
+  constructor(
+    message = "The API key pinned to this interaction is temporarily unavailable or exhausted.",
+    options: { keyId?: string; reason?: string } = {}
+  ) {
+    super(message, {
+      statusCode: 409,
+      code: "interaction_key_unavailable",
+      details: {
+        ...(options.keyId ? { keyId: options.keyId } : {}),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    });
+    this.keyId = options.keyId;
+    this.reason = options.reason;
+    Object.setPrototypeOf(this, PinnedKeyUnavailableError.prototype);
+  }
+}
+
 
 
