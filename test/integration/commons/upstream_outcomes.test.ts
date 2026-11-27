@@ -377,6 +377,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(res1.status).toBeGreaterThanOrEqual(500);
+    await res1.body?.cancel();
 
     const rowCooldown = await env.DB.prepare(
       "SELECT status, status_changed_at FROM api_keys WHERE id = ?"
@@ -422,6 +423,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(res2.status).toBe(200);
+    await res2.body?.cancel();
 
     const rowHealthy = await env.DB.prepare(
       "SELECT status, status_changed_at FROM api_keys WHERE id = ?"
@@ -467,6 +469,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
         }),
       });
       expect(r.status).toBe(502);
+      await r.body?.cancel();
     }
 
     // After 4 failures, breaker must STILL be closed (5th failure opens it)
@@ -484,6 +487,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(r5.status).toBe(502);
+    await r5.body?.cancel();
     expect(groqCallCount).toBe(fifthAttemptCountBefore + 1);
 
     // Now after the 5th consecutive 5xx, breaker is OPEN -> leasePrivate returns null
@@ -521,6 +525,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(rProbe.status).toBe(200);
+    await rProbe.body?.cancel();
     expect(privKey.id).toMatch(/^key_/);
   });
 });
