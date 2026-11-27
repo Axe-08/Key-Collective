@@ -33,7 +33,7 @@ import {
   AuthMiddlewareResult,
 } from "./types";
 import { InMemoryRateLimiterStorage } from "./storage";
-import { extractBearerToken } from "./token_extractor";
+import { extractApiToken, extractBearerToken } from "./token_extractor";
 import { formatAuthError } from "./error_formatter";
 
 /**
@@ -190,7 +190,9 @@ export class AuthMiddleware implements AuthContract {
     const now = timeProvider();
 
     // 1. Token extraction & syntax validation
-    const rawToken = extractBearerToken(request);
+    const rawToken = extractApiToken(request, {
+      allowV1BetaHeaders: mergedOptions.allowV1BetaHeaders,
+    });
 
     // 2. D1 Lookup with SHA-256 hash & constant-time comparison
     const repo = resolveAuthTokensRepository(env, mergedOptions);
