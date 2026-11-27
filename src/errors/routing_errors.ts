@@ -683,5 +683,32 @@ export class PinnedKeyUnavailableError extends DomainError {
   }
 }
 
+/**
+ * UnsupportedFallbackCapabilityError (HTTP 422)
+ * Thrown when a request cannot fall back to an alternate provider/model without
+ * silent truncation or capability loss (`TC-V45-20`, `FR-37`).
+ */
+export class UnsupportedFallbackCapabilityError extends DomainError {
+  public override readonly name = "UnsupportedFallbackCapabilityError";
+  public readonly reason?: string;
+
+  constructor(
+    message = "Requested payload capabilities are unsupported by the fallback target.",
+    options: { reason?: string; targetModel?: string; targetProvider?: string } = {}
+  ) {
+    super(message, {
+      statusCode: 422,
+      code: "unsupported_fallback_capability",
+      details: {
+        ...(options.reason ? { reason: options.reason } : {}),
+        ...(options.targetModel ? { targetModel: options.targetModel } : {}),
+        ...(options.targetProvider ? { targetProvider: options.targetProvider } : {}),
+      },
+    });
+    this.reason = options.reason;
+    Object.setPrototypeOf(this, UnsupportedFallbackCapabilityError.prototype);
+  }
+}
+
 
 
