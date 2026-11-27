@@ -3,8 +3,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { env, fetchMock, SELF } from "cloudflare:test";
-import { addProviderKey, createAuthToken, createUser } from "../../helpers/world";
+import { fetchMock, SELF } from "cloudflare:test";
+import { addProviderKey, createApiKey, createUser } from "../../helpers/world";
 
 describe("thought_signature & reasoning_effort Passthrough (TC-V45-08)", () => {
   beforeAll(() => {
@@ -17,14 +17,12 @@ describe("thought_signature & reasoning_effort Passthrough (TC-V45-08)", () => {
   });
 
   it("preserves extra_content.google.thought_signature on non-streaming tool calls and strips reasoning_effort='none' on Gemini 3/4", async () => {
-    await createUser(env.DB, { id: "usr_sig_1", email: "sig1@test.local" });
-    const { token } = await createAuthToken(env.DB, "usr_sig_1");
-    await addProviderKey(env.DB, {
-      id: "key_sig_google_1",
-      tenantId: "usr_sig_1",
+    const user = await createUser({ github: true, eligible: true });
+    const token = await createApiKey(user);
+    await addProviderKey(user, {
       provider: "google",
-      rawKey: "AIzaSyTestSigGoogle1",
-      poolType: "PRIVATE",
+      pool: "PRIVATE",
+      plaintext: "AIzaSyTestSigGoogle1_00000000000",
     });
 
     const sig = "CiQBj8xSigEncryptedThoughtSignatureBase64Token==";
@@ -110,21 +108,17 @@ describe("thought_signature & reasoning_effort Passthrough (TC-V45-08)", () => {
   });
 
   it("strips extra_content.google when falling back from Google to Groq", async () => {
-    await createUser(env.DB, { id: "usr_sig_2", email: "sig2@test.local" });
-    const { token } = await createAuthToken(env.DB, "usr_sig_2");
-    await addProviderKey(env.DB, {
-      id: "key_sig_google_2",
-      tenantId: "usr_sig_2",
+    const user = await createUser({ github: true, eligible: true });
+    const token = await createApiKey(user);
+    await addProviderKey(user, {
       provider: "google",
-      rawKey: "AIzaSyTestSigGoogle2",
-      poolType: "PRIVATE",
+      pool: "PRIVATE",
+      plaintext: "AIzaSyTestSigGoogle2_00000000000",
     });
-    await addProviderKey(env.DB, {
-      id: "key_sig_groq_2",
-      tenantId: "usr_sig_2",
+    await addProviderKey(user, {
       provider: "groq",
-      rawKey: "gsk_TestSigGroq2",
-      poolType: "PRIVATE",
+      pool: "PRIVATE",
+      plaintext: "gsk_TestSigGroq2_000000000000000",
     });
 
     let groqCapturedBody: Record<string, unknown> = {};

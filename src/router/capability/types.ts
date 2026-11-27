@@ -97,6 +97,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isCapabilityRequirements(value: unknown): value is CapabilityRequirements {
   if (!isRecord(value)) return false;
+  if ("messages" in value || "model" in value || "modelAlias" in value) return false;
   return (
     ("requiresTools" in value && typeof value.requiresTools === "boolean") ||
     ("requiresVision" in value && typeof value.requiresVision === "boolean") ||
