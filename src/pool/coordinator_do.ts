@@ -1340,6 +1340,137 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
   }
 
   /**
+   * Leases a specific pinned COMMUNITY key by `keyId` for Layer-1 session affinity (T-M2.3.2).
+   * Returns `null` if missing, quarantined, in cooldown, RPM/RPD exhausted, or disallowed.
+   */
+  public async leaseSpecific(req: {
+    keyId: string;
+    tenant: string;
+    provider?: string;
+    estimateCu?: number | bigint;
+    model?: string;
+    allowBorrowed?: boolean;
+  }): Promise<CoordinatorLease | null> {
+    const sql = this.ensureSchema();
+    const now = this.clock.now();
+    await this.promoteAndResetBuckets(now);
+
+    const override = await this.getProviderOverride();
+    if (override && override.state === "TRIPPED") {
+      return null;
+    }
+
+    const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
+
+    const queryKey = () =>
+      sql
+        .exec(
+          `SELECT key_id, owner, provider, status, rpm_limit, rpd_limit, effective_rpd,
+                  minute_count, day_count, cooldown_until
+             FROM keys
+            WHERE key_id = ?
+              AND (? IS NULL OR provider = ?)
+            LIMIT 1`,
+          req.keyId,
+          providerFilter,
+          providerFilter
+        )
+        .toArray()[0];
+
+    let row = queryKey();
+    if (!row && this.env?.DB) {
+      await this.reconcile(providerFilter ?? undefined);
+      await this.promoteObservationKeys(false, now);
+      row = queryKey();
+    }
+    if (!row) {
+      return null;
+    }
+
+    const owner = String(row.owner);
+    const isOwn = owner === req.tenant;
+    const status = String(row.status);
+    if (!isOwn) {
+      if (req.allowBorrowed === false || status !== "ACTIVE") {
+        return null;
+      }
+    } else if (status !== "ACTIVE" && status !== "OBSERVATION") {
+      return null;
+    }
+
+    const cooldownUntil = row.cooldown_until !== null && row.cooldown_until !== undefined ? Number(row.cooldown_until) : null;
+    if (cooldownUntil !== null && cooldownUntil > now) {
+      return null;
+    }
+
+    const rpmLimit = Number(row.rpm_limit ?? 0);
+    const rpdLimit = Number(row.rpd_limit ?? 0);
+    const effectiveRpd = row.effective_rpd !== null && row.effective_rpd !== undefined ? Number(row.effective_rpd) : rpdLimit;
+    const minRpd = isOwn ? rpdLimit : Math.min(rpdLimit, effectiveRpd);
+    if (Number(row.minute_count ?? 0) >= rpmLimit || Number(row.day_count ?? 0) >= minRpd) {
+      return null;
+    }
+
+    if (requestedModel) {
+      const blockedModel = sql
+        .exec(
+          `SELECT 1 FROM key_model_stats
+            WHERE key_id = ? AND model = ?
+              AND ((cooldown_until IS NOT NULL AND cooldown_until > ?)
+                OR (rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until > ?))
+            LIMIT 1`,
+          req.keyId,
+          requestedModel,
+          now,
+          now
+        )
+        .toArray();
+      if (blockedModel.length > 0) {
+        return null;
+      }
+    }
+
+    const borrowedInt = isOwn ? 0 : 1;
+    const estCu = req.estimateCu !== undefined ? Number(req.estimateCu) || 0 : 0;
+    const leaseModel = requestedModel ?? "default";
+    const leaseId = `lease_${now.toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+
+    sql.exec(
+      `UPDATE keys
+          SET minute_count = minute_count + 1,
+              day_count = day_count + 1,
+              updated_at = ?
+        WHERE key_id = ?`,
+      now,
+      req.keyId
+    );
+
+    sql.exec(
+      `INSERT INTO leases (lease_id, key_id, tenant, borrowed, est_cu, model, created_at, settled_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      leaseId,
+      req.keyId,
+      req.tenant,
+      borrowedInt,
+      estCu,
+      leaseModel,
+      now
+    );
+
+    return {
+      leaseId,
+      keyId: req.keyId,
+      ownerTenantId: owner,
+      provider: String(row.provider),
+      source: isOwn ? "own_community" : "borrowed",
+    };
+  }
+
+  /**
    * Settles a lease idempotently (`settled_leases` table).
    * Updates key status on `key_invalid`, `rpd_exhausted`, `rpm_limited`, or `COOLDOWN`,
    * increments per-key and per-model dispatch counters, classifies on `rpd_exhausted`,
