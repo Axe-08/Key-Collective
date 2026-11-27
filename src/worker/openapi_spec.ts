@@ -292,6 +292,18 @@ export const OPENAPI_SPEC = {
         responses: { "200": { description: "Binary audio stream" } },
       },
     },
+    "/live": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      get: {
+        tags: ["Models"],
+        summary: "Live API WebSocket proxy",
+        description: "Bidirectional WebSocket bridge for BidiGenerateContent and BidiGenerateMusic (426 without Upgrade: websocket).",
+        responses: {
+          "101": { description: "Switching Protocols (WebSocket)" },
+          "426": { description: "Upgrade Required" },
+        },
+      },
+    },
     "/health": {
       get: {
         tags: ["System"],
@@ -306,7 +318,7 @@ export const OPENAPI_SPEC = {
                   type: "object",
                   properties: {
                     status: { type: "string", example: "healthy" },
-                    version: { type: "string", example: "0.2.0" },
+                    version: { type: "string", example: "0.3.0" },
                     runtime: { type: "string", example: "cloudflare-workers" },
                     timestamp: { type: "string", format: "date-time" },
                   },
