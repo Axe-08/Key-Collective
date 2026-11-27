@@ -48,7 +48,7 @@ describe("T-F.3.2 sunset and deprecated models", () => {
     );
     const registry = registryAt(BEFORE_SUNSET, models);
     expect(registry.resolveModel("gemini-3.8-flash")).toBeUndefined();
-    expect(registry.resolveAlias("smart-fast")).toBe("openai/gpt-oss-120b");
+    expect(registry.resolveAlias("smart-fast")).toBe("gemma-4-31b-it");
     expect(await listedIds(registry)).not.toContain("gemini-3.8-flash");
   });
 

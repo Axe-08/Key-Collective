@@ -259,7 +259,7 @@ describe("ROUTER: Plaintext Key Decryption for Upstream Calls", () => {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          model: "gemini-3.5-flash",
+          model: "gemini-3.8-flash",
           messages: [{ role: "user", content: "Hi" }],
         }),
       });
@@ -268,8 +268,8 @@ describe("ROUTER: Plaintext Key Decryption for Upstream Calls", () => {
       expect(response.status).toBe(200);
 
       expect(capturedHeaders).toBeDefined();
-      expect(capturedHeaders?.get("x-goog-api-key")).toBe(rawApiKey);
-      expect(capturedHeaders?.get("x-goog-api-key")).not.toBe("key_gemini_test_1");
+      expect(capturedHeaders?.get("authorization")).toBe(`Bearer ${rawApiKey}`);
+      expect(capturedHeaders?.get("authorization")).not.toContain("key_gemini_test_1");
     } finally {
       globalThis.fetch = originalFetch;
     }

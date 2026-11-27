@@ -213,7 +213,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       name: "Gemini 400 API_KEY_INVALID (live body)",
       provider: "google" as const,
       plaintext: "AIzaSyOutInvalidCommGoogleKey0000000001",
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       clock: Date.UTC(2030, 5, 1, 10, 0, 0),
       status: GEMINI_INVALID_KEY_STATUS,
       body: GEMINI_INVALID_KEY_BODY,
