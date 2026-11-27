@@ -62,6 +62,88 @@ stream = client.chat.completions.create(
 )`;
 }
 
+export function generateNativeGeminiCurl(
+  baseUrl: string,
+  apiKey: string,
+  selectedModel: string
+): string {
+  const v1betaBase = baseUrl.replace(/\/v1\/?$/, '/v1beta');
+  return `curl ${v1betaBase}/models/${selectedModel}:generateContent \\
+  -H "Content-Type: application/json" \\
+  -H "x-goog-api-key: ${apiKey}" \\
+  -d '{"contents":[{"role":"user","parts":[{"text":"Ping!"}]}]}'`;
+}
+
+export function generateInteractionsCurl(
+  baseUrl: string,
+  apiKey: string,
+  selectedModel: string,
+  isAgent = false
+): string {
+  const v1betaBase = baseUrl.replace(/\/v1\/?$/, '/v1beta');
+  const body = isAgent
+    ? `{"agent":"${selectedModel}","agent_config":{"type":"experimental","environment":"remote"},"background":true,"input":"Analyze repo"}`
+    : `{"model":"${selectedModel}","input":"Start stateful session"}`;
+  return `curl ${v1betaBase}/interactions \\
+  -H "Content-Type: application/json" \\
+  -H "x-goog-api-key: ${apiKey}" \\
+  -d '${body}'`;
+}
+
+export function generateEmbeddingsCurl(
+  baseUrl: string,
+  bearerToken: string,
+  selectedModel: string
+): string {
+  return `curl ${baseUrl}/embeddings \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${bearerToken}" \\
+  -d '{"model":"${selectedModel}","input":"Key Collective v4.5"}'`;
+}
+
+export function generateDecisionsCurl(
+  baseUrl: string,
+  apiKey: string,
+  selectedModel: string
+): string {
+  const v1betaBase = baseUrl.replace(/\/v1\/?$/, '/v1beta');
+  return `curl ${v1betaBase}/decisions \\
+  -H "Content-Type: application/json" \\
+  -H "x-goog-api-key: ${apiKey}" \\
+  -d '{"model":"${selectedModel}","documents":["Sample doc"],"questions":["Is this relevant?"]}'`;
+}
+
+export function generateAudioSttCurl(
+  baseUrl: string,
+  bearerToken: string,
+  selectedModel: string
+): string {
+  return `curl ${baseUrl}/audio/transcriptions \\
+  -H "Authorization: Bearer ${bearerToken}" \\
+  -F "file=@audio.mp3" \\
+  -F "model=${selectedModel}"`;
+}
+
+export function generateAudioTtsCurl(
+  baseUrl: string,
+  bearerToken: string,
+  selectedModel: string
+): string {
+  return `curl ${baseUrl}/audio/speech \\
+  -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer ${bearerToken}" \\
+  -d '{"model":"${selectedModel}","input":"Hello from Key Collective","voice":"alloy"}'`;
+}
+
+export function generateLiveWsSnippet(
+  baseUrl: string,
+  apiKey: string,
+  selectedModel: string
+): string {
+  const wsBase = baseUrl.replace(/^http/, 'ws').replace(/\/v1\/?$/, '/v1beta');
+  return `const ws = new WebSocket("${wsBase}/live?model=${selectedModel}&key=${apiKey}");`;
+}
+
 /** The subset of an OpenAPI 3 document the docs page renders. */
 export interface OpenApiOperation {
   summary?: string;

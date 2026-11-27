@@ -652,17 +652,26 @@ export function calculateCu(
   const completionTokens = BigInt(Math.max(0, Math.trunc(usage.completionTokens ?? 0)));
   const reasoningTokens = BigInt(Math.max(0, Math.trunc(usage.reasoningTokens ?? 0)));
   const outputTokens = completionTokens + reasoningTokens;
+  const questionCount = BigInt(Math.max(0, Math.trunc(usage.questionCount ?? 0)));
+  const audioSeconds = BigInt(Math.max(0, Math.ceil(usage.audioSeconds ?? 0)));
+  const audioOutputTokens = BigInt(Math.max(0, Math.trunc(usage.audioOutputTokens ?? 0)));
 
   const cuBase = model.cuBase ?? 0n;
   const cuInPer1k = model.cuInPer1k ?? 0n;
   const cuCachedPer1k = model.cuCachedPer1k ?? 0n;
   const cuOutPer1k = model.cuOutPer1k ?? 0n;
+  const cuPerQuestion = model.cuPerQuestion ?? 0n;
+  const cuPerAudioSec = model.cuPerAudioSec ?? 0n;
+  const cuAudioOutPer1k = model.cuAudioOutPer1k ?? 0n;
 
   return (
     cuBase +
     ceilDiv(promptTokens * cuInPer1k, 1000n) +
     ceilDiv(cachedTokens * cuCachedPer1k, 1000n) +
-    ceilDiv(outputTokens * cuOutPer1k, 1000n)
+    ceilDiv(outputTokens * cuOutPer1k, 1000n) +
+    questionCount * cuPerQuestion +
+    audioSeconds * cuPerAudioSec +
+    ceilDiv(audioOutputTokens * cuAudioOutPer1k, 1000n)
   );
 }
 

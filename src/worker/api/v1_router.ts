@@ -136,6 +136,25 @@ export const V1_ROUTE_TABLE: V1RouteEntry[] = [
     handler: async ({ request, env, ctx, routerHandler }) =>
       routerHandler.handle(request, env, ctx),
   },
+  // 10. Utility modalities (Embeddings & Decisions)
+  {
+    method: "POST",
+    path: "/v1/embeddings",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  {
+    method: "POST",
+    path: /^\/v1beta\/models\/[^/:]+:(embedContent|batchEmbedContents)$/,
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
+  {
+    method: "POST",
+    path: "/v1beta/decisions",
+    handler: async ({ request, env, ctx, routerHandler }) =>
+      routerHandler.handle(request, env, ctx),
+  },
 ];
 
 /**
