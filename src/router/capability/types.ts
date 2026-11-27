@@ -6,13 +6,9 @@
 import { ModelDef, ModelProvider } from "../../types/models";
 
 /**
- * Extended ModelDef shape with optional TPM rate limit and modality metadata.
- * Keeps capability filtering compatible both before and after registry schema updates.
+ * ModelDef already carries optional tpmLimit and ModelModality fields from M1-A.
  */
-export interface TpmAwareModelDef extends ModelDef {
-  readonly tpmLimit?: number;
-  readonly modality?: string;
-}
+export type TpmAwareModelDef = ModelDef;
 
 /**
  * Capability requirements extracted from an incoming request or specified explicitly.
