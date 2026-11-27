@@ -47,6 +47,7 @@ export interface Lease {
   ownerTenantId: string;
   provider: string;
   commonsNotice?: string;
+  clusterSize?: number;
 }
 
 export interface LeaseAcquireContext {
@@ -306,6 +307,9 @@ export class LeaseOrchestrator implements LeaseProvider {
         source: "borrowed",
         ownerTenantId: borrowedLease.ownerTenantId,
         provider: borrowedLease.provider,
+        ...(borrowedLease.clusterSize !== undefined
+          ? { clusterSize: borrowedLease.clusterSize }
+          : {}),
         ...(commonsNotice ? { commonsNotice } : {}),
       };
     }
@@ -530,12 +534,14 @@ export class LeaseOrchestrator implements LeaseProvider {
 
       const lenderTenantId = coordRes.ownerTenantId ?? lease.ownerTenantId;
       if (lenderTenantId && lenderTenantId !== ctx.tenantId) {
+        const clusterDivisor = BigInt(Math.max(1, lease.clusterSize ?? 1));
+        const lenderCreditCu = bigintCu / clusterDivisor;
         const lenderQuota = this.getTenantQuotaStub(lenderTenantId, ctx.env);
-        if (lenderQuota) {
+        if (lenderQuota && lenderCreditCu > 0n) {
           if (typeof lenderQuota.credit === "function") {
-            await lenderQuota.credit(bigintCu, lease.leaseId, lenderTenantId);
+            await lenderQuota.credit(lenderCreditCu, lease.leaseId, lenderTenantId);
           } else if (typeof lenderQuota.decrementDebt === "function") {
-            await lenderQuota.decrementDebt(bigintCu, lease.leaseId, lenderTenantId);
+            await lenderQuota.decrementDebt(lenderCreditCu, lease.leaseId, lenderTenantId);
           }
         }
       }

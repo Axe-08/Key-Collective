@@ -13,6 +13,7 @@ import { toEpochMs } from "../../utils/time";
 import { clearMaintenanceCache } from "./control";
 import { getWouldDenyStats } from "../../pool/enforcement";
 import { ADMIN_SESSION_COOKIE, lookupSession, readCookie } from "../../auth/session/store";
+import { ClusterRepository } from "../../storage/repositories/clusters";
 import { Logger } from "../../utils/logger";
 
 interface AdminActor {
@@ -1185,6 +1186,28 @@ export async function handleAdminRequest(
       limit,
       offset,
     });
+    return options.cors !== false ? applyCors(res) : res;
+  }
+
+  // 7. ADR-006 Co-Tripping Quota Clusters (GET /api/admin/clusters)
+  if (method === "GET" && pathname === "/api/admin/clusters") {
+    const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    const clusters =
+      db && typeof db.prepare === "function"
+        ? await new ClusterRepository(db).listClusters()
+        : [];
+    const res = Response.json({ clusters });
+    return options.cors !== false ? applyCors(res) : res;
+  }
+
+  // 7. ADR-006 Quota Clusters (GET /api/admin/clusters)
+  if (method === "GET" && pathname === "/api/admin/clusters") {
+    const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    const clusters =
+      db && typeof db.prepare === "function"
+        ? await new ClusterRepository(db).listClusters().catch(() => [])
+        : [];
+    const res = Response.json({ clusters });
     return options.cors !== false ? applyCors(res) : res;
   }
 
