@@ -42,6 +42,8 @@ export interface APIKey {
   is_owner?: boolean;
   drain_state?: 'ACTIVE' | 'DRAINED' | 'RESTRICTED' | null;
   communal_share_pct?: number;
+  quota_cluster_id?: string | null;
+  cluster_size?: number | null;
 }
 
 export interface RequestLog {

@@ -172,6 +172,11 @@
                   <div>
                     <div>{k.label || k.id}</div>
                     <div class="text-[10px] text-outline">{k.key_prefix ?? '••••'}...{k.key_suffix ?? '••••'}</div>
+                    {#if k.cluster_size && k.cluster_size > 1}
+                      <div class="text-[10px] text-amber-300 mt-0.5">
+                        Shared Project Cluster (1/{k.cluster_size} CU credit)
+                      </div>
+                    {/if}
                   </div>
                 </button>
               </td>
