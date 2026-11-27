@@ -8,16 +8,24 @@
  * such as `antigravity-preview-*` (`FR-32`, `AC-23`, `TC-V45-13..15, 25`).
  */
 
-import { LeaseOrchestrator } from "../../../router/leases/orchestrator";
+import { LeaseOrchestrator, type Lease } from "../../../router/leases/orchestrator";
 import { calculateCu, type IModelRegistry } from "../../../router/registry";
 import { classifyUpstreamResponse } from "../../../proxy/upstream/classify";
-import { ModelNotFoundError, NoAvailableProviderError } from "../../../errors/routing_errors";
+import {
+  ModelNotFoundError,
+  NoAvailableProviderError,
+  PinnedKeyUnavailableError,
+} from "../../../errors/routing_errors";
 import type { CostLedgerRepository } from "../../../storage/repositories/cost_ledger";
 import type { AuthTokensRepository } from "../../../storage/repositories/auth_tokens";
-import { InteractionAffinityRepository } from "../../../storage/repositories/interactions";
+import {
+  InteractionAffinityRepository,
+  type InteractionAffinityRecord,
+} from "../../../storage/repositories/interactions";
 import type { AuthenticatedContext, WorkerEnv } from "../../auth/types";
 import type { ExecutionContextLike } from "../../telemetry_emitter";
 import { resolveLeasedKey } from "../core/key_resolver";
+import { decryptTurnHistory, encryptTurnHistory } from "./history_crypto";
 
 export interface InteractionsHandlerDeps {
   modelRegistry: IModelRegistry;
@@ -39,7 +47,41 @@ interface InteractionResponsePayload {
   status?: string;
   model?: string;
   agent?: string;
+  outputs?: unknown;
   usage?: InteractionUsage;
+}
+
+function isL1OnlyManagedAgent(
+  requestedModelOrAgent: string,
+  payload: Record<string, unknown>
+): boolean {
+  return requestedModelOrAgent.startsWith("antigravity-") || payload.environment === "remote";
+}
+
+function extractUserTurnEntries(input: unknown): unknown[] {
+  if (Array.isArray(input)) {
+    return input;
+  }
+  if (typeof input === "string") {
+    return [{ role: "user", content: input }];
+  }
+  if (input !== undefined && input !== null) {
+    return [input];
+  }
+  return [];
+}
+
+function extractModelTurnEntries(outputs: unknown): unknown[] {
+  if (Array.isArray(outputs)) {
+    return outputs.map((o) => ({
+      role: "model",
+      ...(typeof o === "object" && o !== null ? (o as Record<string, unknown>) : { content: o }),
+    }));
+  }
+  if (outputs !== undefined && outputs !== null) {
+    return [{ role: "model", content: outputs }];
+  }
+  return [];
 }
 
 const AFFINITY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -93,24 +135,57 @@ export class InteractionsHandler {
 
     const affinityRepo = this.getAffinityRepo(env);
     const estCu = calculateCu(modelDef, { promptTokens: 256, completionTokens: 0 });
+    const l1Only = isL1OnlyManagedAgent(requestedModelOrAgent, payload);
+    const shouldStore = payload.store !== false;
 
-    let lease;
+    let prevRecord: InteractionAffinityRecord | null = null;
+    let lease: Lease | null = null;
+    let needsReplay = false;
+    let replayed = false;
+    let pinError: PinnedKeyUnavailableError | null = null;
+
     if (prevId) {
-      const record = affinityRepo
-        ? await affinityRepo.getByInteractionId(prevId, authContext.tenantId)
+      prevRecord = affinityRepo
+        ? prevId.startsWith("kc_int_")
+          ? await affinityRepo.getByVirtualId(prevId, authContext.tenantId)
+          : await affinityRepo.getByInteractionId(prevId, authContext.tenantId)
         : null;
-      if (!record) {
+      if (!prevRecord) {
         return Response.json(
           { error: { code: 404, message: `Interaction '${prevId}' not found`, status: "NOT_FOUND" } },
           { status: 404 }
         );
       }
-      lease = await this.orchestrator.acquirePinned(record.keyId, "google", {
-        tenantId: authContext.tenantId,
-        env,
-        estimateCu: estCu,
-        model: modelDef.id,
-      });
+
+      const encryptionSecret =
+        typeof env.KC_MASTER_KEY === "string" && env.KC_MASTER_KEY.length > 0
+          ? env.KC_MASTER_KEY
+          : null;
+      const isL2Eligible =
+        !l1Only &&
+        shouldStore &&
+        prevId.startsWith("kc_int_") &&
+        Boolean(
+          prevRecord.encryptedHistoryB64 &&
+            prevRecord.historyNonceB64 &&
+            encryptionSecret
+        );
+
+      try {
+        lease = await this.orchestrator.acquirePinned(prevRecord.keyId, "google", {
+          tenantId: authContext.tenantId,
+          env,
+          estimateCu: estCu,
+          model: modelDef.id,
+        });
+      } catch (err) {
+        if (err instanceof PinnedKeyUnavailableError && isL2Eligible) {
+          pinError = err;
+          needsReplay = true;
+        } else {
+          throw err;
+        }
+      }
     } else {
       lease = await this.orchestrator.acquire("google", {
         tenantId: authContext.tenantId,
@@ -126,15 +201,104 @@ export class InteractionsHandler {
     }
 
     const startedAt = (this.deps.timeProvider ?? Date.now)();
-    const apiKey = await resolveLeasedKey(lease, env);
-    const upstreamRes = await fetch(INTERACTIONS_UPSTREAM_BASE, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: rawBody,
-    });
+    let upstreamRes: Response | null = null;
+
+    if (!needsReplay && lease) {
+      let forwardBody = rawBody;
+      if (prevId && prevRecord && prevId.startsWith("kc_int_")) {
+        const rewrittenPayload = {
+          ...payload,
+          previous_interaction_id: prevRecord.interactionId,
+        };
+        forwardBody = JSON.stringify(rewrittenPayload);
+      }
+      const apiKey = await resolveLeasedKey(lease, env);
+      upstreamRes = await fetch(INTERACTIONS_UPSTREAM_BASE, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: forwardBody,
+      });
+
+      const canL2Fallback =
+        prevRecord !== null &&
+        !l1Only &&
+        shouldStore &&
+        typeof env.KC_MASTER_KEY === "string" &&
+        env.KC_MASTER_KEY.length > 0 &&
+        Boolean(prevRecord.encryptedHistoryB64 && prevRecord.historyNonceB64) &&
+        (upstreamRes.status === 429 ||
+          upstreamRes.status === 401 ||
+          upstreamRes.status === 403 ||
+          upstreamRes.status === 404);
+
+      if (!upstreamRes.ok && canL2Fallback) {
+        const errBody = await upstreamRes.text();
+        await this.settleError(lease, upstreamRes, errBody, modelDef.id, authContext, env, ctx);
+        needsReplay = true;
+        upstreamRes = null;
+      }
+    }
+
+    let priorTurns: unknown[] = [];
+    if (
+      prevRecord?.encryptedHistoryB64 &&
+      prevRecord.historyNonceB64 &&
+      typeof env.KC_MASTER_KEY === "string" &&
+      env.KC_MASTER_KEY.length > 0 &&
+      !l1Only
+    ) {
+      try {
+        priorTurns = await decryptTurnHistory<unknown[]>(
+          prevRecord.encryptedHistoryB64,
+          prevRecord.historyNonceB64,
+          authContext.tenantId,
+          env.KC_MASTER_KEY
+        );
+      } catch {
+        priorTurns = [];
+      }
+    }
+
+    if (needsReplay) {
+      lease = await this.orchestrator.acquire("google", {
+        tenantId: authContext.tenantId,
+        env,
+        estimateCu: estCu,
+        model: modelDef.id,
+      });
+      if (!lease) {
+        if (pinError) {
+          throw pinError;
+        }
+        throw new NoAvailableProviderError(
+          `No available Google API keys for '${modelDef.id}'`
+        );
+      }
+      const replayPayload: Record<string, unknown> = {
+        ...payload,
+        input: [...priorTurns, ...extractUserTurnEntries(payload.input)],
+      };
+      delete replayPayload.previous_interaction_id;
+      const freshApiKey = await resolveLeasedKey(lease, env);
+      upstreamRes = await fetch(INTERACTIONS_UPSTREAM_BASE, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": freshApiKey,
+        },
+        body: JSON.stringify(replayPayload),
+      });
+      replayed = true;
+    }
+
+    if (!lease || !upstreamRes) {
+      throw new NoAvailableProviderError(
+        `No available Google API keys for '${modelDef.id}'`
+      );
+    }
 
     if (!upstreamRes.ok) {
       const errBody = await upstreamRes.text();
@@ -158,15 +322,48 @@ export class InteractionsHandler {
 
     const interactionId = parsed.id;
     const isInProgress = parsed.status === "in_progress";
+    const virtualId =
+      prevRecord?.virtualId ??
+      (!l1Only && shouldStore && interactionId
+        ? `kc_int_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`
+        : undefined);
 
     if (interactionId && affinityRepo) {
+      let encryptedHistoryB64: string | undefined;
+      let historyNonceB64: string | undefined;
+      if (
+        !l1Only &&
+        shouldStore &&
+        typeof env.KC_MASTER_KEY === "string" &&
+        env.KC_MASTER_KEY.length > 0
+      ) {
+        const nextTurns = [
+          ...priorTurns,
+          ...extractUserTurnEntries(payload.input),
+          ...extractModelTurnEntries(parsed.outputs),
+        ];
+        const enc = await encryptTurnHistory(
+          nextTurns,
+          authContext.tenantId,
+          env.KC_MASTER_KEY
+        );
+        if (enc) {
+          encryptedHistoryB64 = enc.encryptedHistoryB64;
+          historyNonceB64 = enc.historyNonceB64;
+        }
+      }
+
       await affinityRepo.putAffinity({
         interactionId,
+        ...(virtualId ? { virtualId } : {}),
         tenantId: authContext.tenantId,
         provider: "google",
         keyId: lease.keyId,
         model: modelDef.id,
         settled: false,
+        ...(encryptedHistoryB64 && historyNonceB64
+          ? { encryptedHistoryB64, historyNonceB64 }
+          : {}),
         createdAt: now,
         expiresAt: now + AFFINITY_TTL_MS,
       });
@@ -200,6 +397,8 @@ export class InteractionsHandler {
         "content-type": "application/json; charset=utf-8",
         "x-kc-model-used": modelDef.id,
         "x-kc-provider": "google",
+        ...(virtualId ? { "x-kc-virtual-interaction-id": virtualId } : {}),
+        ...(replayed ? { "x-kc-l2-replayed": "true" } : {}),
       },
     });
   }
