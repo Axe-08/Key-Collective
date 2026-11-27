@@ -28,6 +28,7 @@ import { applyKcHeaders } from "../headers";
 import { NativeGeminiHandler } from "../native_gemini/index";
 import { InteractionsHandler } from "../interactions/index";
 import { EmbeddingsHandler } from "../utility/embeddings_handler";
+import { handleLiveWebSocketUpgrade } from "../live/index";
 import { DecisionsHandler } from "../utility/decisions_handler";
 import { SttHandler } from "../audio/stt_handler";
 import { TtsHandler } from "../audio/tts_handler";
@@ -75,6 +76,9 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
     crypto.randomUUID();
 
   const wrapResponse = (res: Response): Response => {
+    if (res.status === 101 || res.webSocket) {
+      return res;
+    }
     if (pathname.startsWith("/api/")) {
       return res;
     }
@@ -269,6 +273,17 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
         timeProvider: now,
       });
       return wrapResponse(await ttsHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "GET" && pathname === "/v1beta/live") {
+      return wrapResponse(
+        await handleLiveWebSocketUpgrade(request, env, ctx, authContext, {
+          modelRegistry,
+          getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+          getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+          timeProvider: now,
+        })
+      );
     }
 
     const nativeMatch = /^\/v1beta\/models\/([^/:]+):(generateContent|streamGenerateContent)$/.exec(
