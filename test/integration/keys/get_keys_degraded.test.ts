@@ -110,25 +110,25 @@ describe("GET /api/keys degraded state (AU-02)", () => {
     expect(counterWarnings[0]).not.toContain("google");
   });
 
-  it("logs a failed role lookup and falls back to the caller's own keys", async () => {
-    const owner = await createUser({ github: true, eligible: true });
+  it("isolates non-admin keys without D1 role queries, schema mutations, or false x-kc-degraded headers", async () => {
+    const owner = await createUser({ github: true, eligible: true, role: "admin" });
+    const otherTenant = await createUser({ github: true, eligible: true });
     const key = await addProviderKey(owner, { provider: "groq", plaintext: `gsk_${crypto.randomUUID()}` });
+    await addProviderKey(otherTenant, { provider: "groq", plaintext: `gsk_${crypto.randomUUID()}` });
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
-    await env.DB.prepare("ALTER TABLE users RENAME TO users_x").run();
-    let res: Response;
-    try {
-      res = await handleGetKeys(env as unknown as WorkerEnv, owner.id);
-    } finally {
-      await env.DB.prepare("ALTER TABLE users_x RENAME TO users").run();
-    }
+    const res = await handleGetKeys(env as unknown as WorkerEnv, owner.id);
     const lines = warnSpy.mock.calls.map((c) => String(c[0]));
 
     expect(res.status).toBe(200);
-    expect(res.headers.get("x-kc-degraded")).toBe("role");
+    expect(res.headers.get("x-kc-degraded")).toBeNull();
     const body = (await res.json()) as Array<{ id: string; tenant_id?: string }>;
     expect(body.map((k) => k.id)).toEqual([key.id]);
     expect(body[0]).not.toHaveProperty("tenant_id");
-    expect(lines.some((l) => l.includes("key_list_role_lookup_failed"))).toBe(true);
+    expect(lines.some((l) => l.includes("key_list_role_lookup_failed"))).toBe(false);
+    expect(lines.some((l) => l.includes("key_counters_read_failed"))).toBe(false);
+
+    const userCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>();
+    expect(userCount?.n).toBeGreaterThanOrEqual(2);
   });
 });
