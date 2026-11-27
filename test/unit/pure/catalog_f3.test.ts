@@ -8,25 +8,59 @@ import { ModelRegistry } from "../../../src/router/registry/registry";
 import { cuWeight } from "../../../src/router/registry/helpers";
 import { CascadeRouter } from "../../../src/router/cascade/router";
 
-// T-F.3.1 (RA-06): the catalog lists only models the providers offer (PHASEF_PLAN §2 live check).
-// Limits come from ai.google.dev/gemini-api/docs/models/<id> and console.groq.com/docs/models (2026-10-03).
+// T-F.3.1 (RA-06): the catalog lists only models the providers offer (v4.5 Free Tier catalog).
 
-const GOOGLE = [
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-  "gemini-3.6-flash",
-  "gemini-3.5-flash",
+const GOOGLE_CHAT = [
+  "gemma-4-26b-a4b-it",
+  "gemma-4-31b-it",
   "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
-  "gemini-3.1-pro-preview",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3-flash-preview",
+  "gemini-robotics-er-2-preview",
+  "gemini-4-hydrogen",
 ];
-const GROQ = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+const GOOGLE_OTHER = [
+  "antigravity-preview-latest",
+  "antigravity-preview-09-2026",
+  "gemini-embedding-001",
+  "gemini-embedding-2",
+  "gemini-decision-1",
+  "gemini-3.5-transcribe",
+  "gemini-3.8-flash-lite-tts",
+  "gemini-3.8-flash-tts",
+  "gemini-3.1-flash-tts-preview",
+  "gemini-3.8-live",
+  "gemini-3.8-live-extended-thinking",
+  "gemini-3.1-flash-live-preview",
+  "gemini-3.5-transcribe-live",
+  "gemini-3.5-live-translate-preview",
+  "gemini-2.5-flash-native-audio-latest",
+];
+const GOOGLE = [...GOOGLE_CHAT, ...GOOGLE_OTHER];
+const GROQ = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
+  "allam-2-7b",
+  "meta-llama/llama-guard-4-12b",
+  "meta-llama/llama-prompt-guard-2-22m",
+  "meta-llama/llama-prompt-guard-2-86m",
+  "whisper-large-v3-turbo",
+  "whisper-large-v3",
+  "canopylabs/orpheus-v1-english",
+  "canopylabs/orpheus-arabic-saudi",
+];
 const REMOVED = [
   "gemini-2.0-flash",
   "gemini-1.5-pro",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
   "gemini-2.5-pro",
+  "gemini-3.5-flash",
+  "gemini-3.7-flash",
+  "gemini-3.1-pro-preview",
   "qwen/qwen3.6-27b",
   "llama-3.1-8b-instant",
   "llama-3.3-70b-versatile",
@@ -57,7 +91,15 @@ describe("T-F.3.1 model catalog", () => {
   });
 
   it("uses the published context windows and output limits", () => {
-    for (const id of GOOGLE) {
+    for (const id of [
+      "gemini-3.5-flash-lite",
+      "gemini-3.1-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-3.6-flash",
+      "gemini-3-flash-preview",
+      "gemini-robotics-er-2-preview",
+      "gemini-4-hydrogen",
+    ]) {
       expect(byId(id).contextWindow, id).toBe(1_048_576);
       expect(byId(id).maxOutputTokens, id).toBe(65_536);
     }
@@ -77,37 +119,38 @@ describe("T-F.3.1 model catalog", () => {
     }
   });
 
-  it("uses the §2.2 CU weight classes", () => {
-    expect(cuWeight(byId("gemini-3.5-flash-lite"))).toBe(8n); // Flash-Lite 5/1/0/2
-    expect(cuWeight(byId("gemini-3.1-flash-lite"))).toBe(8n);
-    expect(cuWeight(byId("gemini-3.8-flash"))).toBe(15n); // Flash 10/1/0/4
-    expect(cuWeight(byId("gemini-3.1-pro-preview"))).toBe(75n); // Pro 50/5/1/20
-    expect(cuWeight(byId("openai/gpt-oss-20b"))).toBe(7n); // Groq small 5/1/0/1
-    expect(cuWeight(byId("openai/gpt-oss-120b"))).toBe(16n); // Groq large 10/2/0/4
+  it("uses the v4.5 FR-27 scarcity CU weight classes", () => {
+    expect(cuWeight(byId("gemma-4-26b-a4b-it"))).toBe(4n); // 2/1/0/1
+    expect(cuWeight(byId("gemma-4-31b-it"))).toBe(6n); // 3/1/0/2
+    expect(cuWeight(byId("gemini-3.5-flash-lite"))).toBe(11n); // 8/1/0/2
+    expect(cuWeight(byId("gemini-3.1-flash-lite"))).toBe(11n);
+    expect(cuWeight(byId("gemini-3.8-flash"))).toBe(33n); // 25/2/0/6
+    expect(cuWeight(byId("gemini-4-hydrogen"))).toBe(56n); // 40/4/1/12
+    expect(cuWeight(byId("openai/gpt-oss-20b"))).toBe(6n); // 4/1/0/1
+    expect(cuWeight(byId("openai/gpt-oss-120b"))).toBe(12n); // 6/2/0/4
   });
 
-  it("defines the alias chains from the plan", () => {
+  it("defines the alias chains from the v4.5 plan", () => {
     expect(MODEL_ALIAS_CHAINS).toEqual({
-      "smart-fast": ["gemini-3.8-flash", "openai/gpt-oss-120b"],
-      "coder-high": ["gemini-3.1-pro-preview", "openai/gpt-oss-120b"],
+      "coder-high": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemma-4-31b-it", "openai/gpt-oss-120b"],
+      "smart-fast": ["gemini-3.8-flash", "gemma-4-31b-it", "openai/gpt-oss-120b"],
+      fast: ["gemini-3.5-flash-lite", "gemma-4-26b-a4b-it", "openai/gpt-oss-20b"],
       "open-groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-      fast: ["gemini-3.5-flash-lite", "openai/gpt-oss-20b"],
     });
   });
 
   it.each(Object.entries({
-    "smart-fast": ["gemini-3.8-flash", "openai/gpt-oss-120b"],
-    "coder-high": ["gemini-3.1-pro-preview", "openai/gpt-oss-120b"],
+    "coder-high": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemma-4-31b-it", "openai/gpt-oss-120b"],
+    "smart-fast": ["gemini-3.8-flash", "gemma-4-31b-it", "openai/gpt-oss-120b"],
+    fast: ["gemini-3.5-flash-lite", "gemma-4-26b-a4b-it", "openai/gpt-oss-20b"],
     "open-groq": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
-    fast: ["gemini-3.5-flash-lite", "openai/gpt-oss-20b"],
   }))("alias %s resolves to its chain in order", (alias, chain) => {
     expect(new ModelRegistry(ALL_MODEL_DEFINITIONS).resolveAlias(alias)).toBe(chain[0]);
-    expect(candidatesFor(alias).slice(0, 2)).toEqual(chain);
+    expect(candidatesFor(alias).slice(0, chain.length)).toEqual(chain);
   });
 
-  it("auto starts with the cheapest model by CU and orders the rest by CU", () => {
+  it("auto orders candidates by CU ascending", () => {
     const ids = candidatesFor("auto");
-    expect(ids[0]).toBe("openai/gpt-oss-20b");
     const weights = ids.map((id) => cuWeight(byId(id)));
     for (let i = 1; i < weights.length; i++) expect(weights[i - 1] <= weights[i]).toBe(true);
   });

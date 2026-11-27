@@ -110,6 +110,16 @@ export interface ModelPricing {
   cuOutPer1k?: bigint;
 }
 
+export type ModelModality =
+  | "chat"
+  | "embedding"
+  | "decision"
+  | "stt"
+  | "tts"
+  | "live"
+  | "agent"
+  | "guardrail";
+
 /**
  * ModelDef defines capabilities, pricing, and metadata of an AI model in the registry.
  * Conforms to D1 schema and domain contracts.
@@ -125,6 +135,14 @@ export interface ModelDef {
   contextWindow: number;
   /** Maximum output tokens */
   maxOutputTokens: number;
+  /** Free-tier requests per minute baseline */
+  rpmLimit?: number;
+  /** Free-tier tokens per minute baseline */
+  tpmLimit?: number;
+  /** Free-tier requests per day baseline */
+  rpdLimit?: number;
+  /** Primary modality served by this model */
+  modality?: ModelModality;
   /** Base Credit Units per request */
   cuBase?: bigint;
   /** Input Credit Units per 1,000 tokens */
@@ -133,6 +151,12 @@ export interface ModelDef {
   cuCachedPer1k?: bigint;
   /** Output Credit Units per 1,000 tokens */
   cuOutPer1k?: bigint;
+  /** Audio duration Credit Units per second (STT/TTS fallback) */
+  cuPerAudioSec?: bigint;
+  /** Per-question Credit Units (Decisions API) */
+  cuPerQuestion?: bigint;
+  /** Audio output Credit Units per 1,000 audio tokens */
+  cuAudioOutPer1k?: bigint;
   /** Whether the model supports function / tool calling */
   supportsTools: boolean;
   /** Whether the model supports multimodal vision */
@@ -333,7 +357,10 @@ export function isModelDef(value: unknown): value is ModelDef {
     (candidate.cuBase === undefined || typeof candidate.cuBase === "bigint") &&
     (candidate.cuInPer1k === undefined || typeof candidate.cuInPer1k === "bigint") &&
     (candidate.cuCachedPer1k === undefined || typeof candidate.cuCachedPer1k === "bigint") &&
-    (candidate.cuOutPer1k === undefined || typeof candidate.cuOutPer1k === "bigint");
+    (candidate.cuOutPer1k === undefined || typeof candidate.cuOutPer1k === "bigint") &&
+    (candidate.cuPerAudioSec === undefined || typeof candidate.cuPerAudioSec === "bigint") &&
+    (candidate.cuPerQuestion === undefined || typeof candidate.cuPerQuestion === "bigint") &&
+    (candidate.cuAudioOutPer1k === undefined || typeof candidate.cuAudioOutPer1k === "bigint");
   return (
     typeof candidate.id === "string" &&
     isModelProvider(candidate.provider) &&

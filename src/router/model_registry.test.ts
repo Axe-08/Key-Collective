@@ -85,8 +85,8 @@ describe("ModelRegistry", () => {
   describe("Initialization & Default Catalog", () => {
     it("loads default model catalog when instantiated without arguments", () => {
       expect(registry.getAllModels().length).toBe(DEFAULT_MODEL_DEFINITIONS.length);
-      expect(registry.hasModel("gemini-3.5-flash")).toBe(true);
-      expect(registry.hasModel("gemini-3.1-pro-preview")).toBe(true);
+      expect(registry.hasModel("gemini-3.8-flash")).toBe(true);
+      expect(registry.hasModel("gemini-4-hydrogen")).toBe(true);
       expect(registry.hasModel("openai/gpt-oss-120b")).toBe(true);
     });
 
@@ -171,7 +171,7 @@ describe("ModelRegistry", () => {
     });
 
     it("getModelOrThrow returns model or throws ModelNotFoundError", () => {
-      expect(registry.getModelOrThrow("gemini-3.5-flash").id).toBe("gemini-3.5-flash");
+      expect(registry.getModelOrThrow("gemini-3.8-flash").id).toBe("gemini-3.8-flash");
       expect(() => registry.getModelOrThrow("non-existent-model")).toThrow(
         ModelNotFoundError
       );
@@ -198,11 +198,11 @@ describe("ModelRegistry", () => {
 
   describe("Logical Alias Resolution", () => {
     it("resolves canonical model ID directly (case-insensitive)", () => {
-      const resolved = registry.resolveModel("gemini-3.5-flash");
-      expect(resolved?.id).toBe("gemini-3.5-flash");
+      const resolved = registry.resolveModel("gemini-3.8-flash");
+      expect(resolved?.id).toBe("gemini-3.8-flash");
 
-      const resolvedUpper = registry.resolveModel("GEMINI-3.5-FLASH");
-      expect(resolvedUpper?.id).toBe("gemini-3.5-flash");
+      const resolvedUpper = registry.resolveModel("GEMINI-3.8-FLASH");
+      expect(resolvedUpper?.id).toBe("gemini-3.8-flash");
     });
 
     it("resolves logical aliases to canonical models (tc-06)", () => {
@@ -246,7 +246,7 @@ describe("ModelRegistry", () => {
       expect(registry.hasAlias("fast-model")).toBe(false);
       expect(registry.hasAlias("unknown-alias-xyz")).toBe(false);
 
-      registry.registerAlias("custom-alias", "gemini-3.1-pro-preview");
+      registry.registerAlias("custom-alias", "gemini-4-hydrogen");
       expect(registry.hasAlias("custom-alias")).toBe(true);
     });
 
@@ -271,7 +271,7 @@ describe("ModelRegistry", () => {
       const aliasMap = registry.getAliasMap(true);
       expect(aliasMap.has("smart-fast")).toBe(true);
       expect(aliasMap.get("smart-fast")).toBe("gemini-3.8-flash");
-      expect(aliasMap.get("coder-high")).toBe("gemini-3.1-pro-preview");
+      expect(aliasMap.get("coder-high")).toBe("gemini-4-hydrogen");
       expect(aliasMap.get("open-groq")).toBe("openai/gpt-oss-120b");
       expect(aliasMap.get("fast")).toBe("gemini-3.5-flash-lite");
     });
@@ -291,16 +291,16 @@ describe("ModelRegistry", () => {
 
   describe("Context Window Tracking & Token Limits (tc-05)", () => {
     it("retrieves context window and max output tokens for models and aliases", () => {
-      expect(registry.getContextWindow("gemini-3.5-flash")).toBe(1_048_576);
+      expect(registry.getContextWindow("gemini-3.8-flash")).toBe(1_048_576);
       expect(registry.getContextWindow("smart-fast")).toBe(1_048_576);
-      expect(registry.getMaxOutputTokens("gemini-3.1-pro-preview")).toBe(65_536);
+      expect(registry.getMaxOutputTokens("gemini-4-hydrogen")).toBe(65_536);
     });
 
     it("fitsContextWindow evaluates token fits accurately", () => {
-      // Gemini 3.5 Flash context window: 1_048_576
-      expect(registry.fitsContextWindow("gemini-3.5-flash", 100_000)).toBe(true);
-      expect(registry.fitsContextWindow("gemini-3.5-flash", 1_048_576)).toBe(true);
-      expect(registry.fitsContextWindow("gemini-3.5-flash", 1_048_577)).toBe(false);
+      // Gemini 3.8 Flash context window: 1_048_576
+      expect(registry.fitsContextWindow("gemini-3.8-flash", 100_000)).toBe(true);
+      expect(registry.fitsContextWindow("gemini-3.8-flash", 1_048_576)).toBe(true);
+      expect(registry.fitsContextWindow("gemini-3.8-flash", 1_048_577)).toBe(false);
 
       // gpt-oss-120b context window: 131_072
       expect(registry.fitsContextWindow("openai/gpt-oss-120b", 100_000)).toBe(true);
@@ -348,7 +348,7 @@ describe("ModelRegistry", () => {
     it("assertWithinContextWindow throws ContextWindowExceededError (HTTP 400) on overflow (tc-05)", () => {
       // Should not throw when valid
       expect(() =>
-        registry.assertWithinContextWindow("gemini-3.5-flash", 10_000)
+        registry.assertWithinContextWindow("gemini-3.8-flash", 10_000)
       ).not.toThrow();
 
       // Should throw ContextWindowExceededError when prompt exceeds limit
@@ -378,11 +378,11 @@ describe("ModelRegistry", () => {
 
   describe("Model Pricing", () => {
     it("getPricing returns correct pricing structure", () => {
-      const pricing = registry.getPricing("gemini-3.5-flash");
-      expect(pricing.cuBase).toBe(10n);
-      expect(pricing.cuInPer1k).toBe(1n);
+      const pricing = registry.getPricing("gemini-3.8-flash");
+      expect(pricing.cuBase).toBe(25n);
+      expect(pricing.cuInPer1k).toBe(2n);
       expect(pricing.cuCachedPer1k).toBe(0n);
-      expect(pricing.cuOutPer1k).toBe(4n);
+      expect(pricing.cuOutPer1k).toBe(6n);
     });
   });
 
@@ -426,18 +426,18 @@ describe("ModelRegistry", () => {
       for (const m of cheapCandidates) {
         expect(cuWeight(m) <= 20n).toBe(true);
       }
-      expect(cheapCandidates.some((m) => m.id === "gemini-3.1-pro-preview")).toBe(false); // 75 > 20
+      expect(cheapCandidates.some((m) => m.id === "gemini-4-hydrogen")).toBe(false); // 56 > 20
     });
 
     it("getCheapestModel returns the model with the lowest CU weight", () => {
       const candidates = registry.findCandidates({ provider: "google" });
       const cheapest = registry.getCheapestModel(candidates);
-      expect(cheapest?.id).toBe("gemini-3.5-flash-lite");
+      expect(cheapest?.id).toBe("gemini-decision-1");
     });
 
     it("compareByCost provides a stable comparator", () => {
-      const cheap = registry.getModelOrThrow("gemini-3.5-flash");
-      const expensive = registry.getModelOrThrow("gemini-3.1-pro-preview");
+      const cheap = registry.getModelOrThrow("gemini-3.8-flash");
+      const expensive = registry.getModelOrThrow("gemini-4-hydrogen");
 
       expect(registry.compareByCost(cheap, expensive)).toBe(-1);
       expect(registry.compareByCost(expensive, cheap)).toBe(1);

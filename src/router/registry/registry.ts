@@ -260,9 +260,12 @@ export class ModelRegistry implements IModelRegistry {
       return chain[0].id;
     }
 
-    // 3. 'auto' is the cheapest active model by CU (the router then skips unleasable ones)
+    // 3. 'auto' is the cheapest active chat model by CU (the router then skips unleasable ones)
     if (clean === "auto") {
-      return this.getCheapestModel(this.getAllModels(true))?.id;
+      const chatModels = this.getAllModels(true).filter(
+        (m) => (m.modality ?? "chat") === "chat"
+      );
+      return this.getCheapestModel(chatModels)?.id;
     }
 
     // 4. Search through registered model logical aliases
