@@ -20,9 +20,9 @@ describe("Utility Modality CU Math (T-M3.1.1 - T-M3.1.3)", () => {
 
     expect(dec1?.modality).toBe("decision");
     expect(dec1?.rpmLimit).toBe(200);
-    expect(dec1?.tpmLimit).toBe(50_000);
+    expect(dec1?.tpmLimit).toBe(100_000);
     expect(dec1?.rpdLimit).toBe(10_000);
-    expect(dec1?.contextWindow).toBe(256_000);
+    expect(dec1?.contextWindow).toBe(131_072);
   });
 
   it("computes EMBEDDING bigint CU (cuBase: 2n, cuInPer1k: 1n)", () => {
