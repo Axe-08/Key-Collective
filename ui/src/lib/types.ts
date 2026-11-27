@@ -1,4 +1,15 @@
-export type Provider = 'gemini' | 'groq' | 'sambanova' | 'cerebras';
+export type Provider = 'gemini' | 'groq';
+
+/** A row of GET /api/notifications (src/worker/pool_routes.ts). */
+export interface NotificationItem {
+  id: string;
+  tenant_id: string;
+  type: string;
+  key_id: string | null;
+  message: string;
+  created_at: number;
+  read_at: number | null;
+}
 
 export type KeyStatus = 'healthy' | 'rate_limited' | 'exhausted' | 'invalid' | 'disabled';
 
@@ -17,13 +28,13 @@ export interface APIKey {
   status: KeyStatus;
   requests_this_min?: number;
   requests_today?: number;
-  cooldown_until?: string | null;
+  cooldown_until?: string | number | null;
   total_requests?: number;
   avg_latency_ms?: number;
-  created_at?: string;
+  created_at?: string | number | null;
   pool_type?: PoolType;
-  community_routing_status?: CommunityRoutingStatus;
-  observation_until?: string | null;
+  community_routing_status?: CommunityRoutingStatus | null;
+  observation_until?: string | number | null;
   dispatches_today?: number;
   dispatches_communal?: number;
   vesting_tier?: 0 | 1 | 2;
@@ -31,6 +42,8 @@ export interface APIKey {
   is_owner?: boolean;
   drain_state?: 'ACTIVE' | 'DRAINED' | 'RESTRICTED' | null;
   communal_share_pct?: number;
+  quota_cluster_id?: string | null;
+  cluster_size?: number | null;
 }
 
 export interface RequestLog {

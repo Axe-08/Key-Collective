@@ -7,9 +7,14 @@
  */
 
 import { ApiKeyRepository } from "../../../../storage/repositories/api_keys/repository";
+import {
+  ClusterRepository,
+  type KeyClusterSummary,
+} from "../../../../storage/repositories/clusters";
 import type { WorkerEnv } from "../../../auth/index";
 import { normaliseKeyStatus, normalisePoolType } from "../../../../contracts/keys";
 import { toEpochMs } from "../../../../utils/time";
+import { Logger } from "../../../../utils/logger";
 
 export interface FormattedKeyItem {
   id: string;
@@ -28,12 +33,14 @@ export interface FormattedKeyItem {
   cooldown_until: number | null;
   created_at: number | null;
   pool_type: "PRIVATE" | "COMMUNITY";
-  community_routing_status: "OBSERVATION" | "ACTIVE" | "QUARANTINED" | "REVOKED";
+  community_routing_status: "OBSERVATION" | "ACTIVE" | "QUARANTINED" | "REVOKED" | null;
   observation_until: number | null;
   dispatches_today: number;
   dispatches_communal: number;
   tenant_id?: string;
   is_owner: boolean;
+  quota_cluster_id?: string | null;
+  cluster_size?: number | null;
 }
 
 interface ApiKeyRow {
@@ -82,15 +89,9 @@ export async function handleGetKeys(
     return Response.json([]);
   }
 
-  let isGlobal = tenantId === "admin";
-  if (!isGlobal) {
-    try {
-      const u = await env.DB.prepare("SELECT tier, role FROM users WHERE id = ?").bind(tenantId).first<{ tier?: string; role?: string }>();
-      if (u && (u.tier === "admin" || u.role === "admin")) {
-        isGlobal = true;
-      }
-    } catch {}
-  }
+  const degraded: string[] = [];
+  const logger = new Logger({ traceId: "key-list", tenantId });
+  const isGlobal = tenantId === "admin";
 
   const keyRows = await new ApiKeyRepository(env.DB).listForDashboard<ApiKeyRow>(isGlobal ? null : tenantId);
 
@@ -156,14 +157,40 @@ export async function handleGetKeys(
           }
         }
       } catch (err) {
-        void err;
+        // Degraded: dispatch counters for this shard read as 0.
+        degraded.push(`coordinator:${shard}`);
+        logger.warn("key_counters_read_failed", { shard, error: err });
       }
     }
+  }
+
+  const clusterMap = new Map<string, KeyClusterSummary>();
+  try {
+    const clusterRepo = new ClusterRepository(env.DB);
+    if (isGlobal) {
+      const allClusters = await clusterRepo.listClusters();
+      for (const c of allClusters) {
+        for (const m of c.members) {
+          clusterMap.set(m.keyId, {
+            clusterId: c.clusterId,
+            clusterSize: c.clusterSize,
+          });
+        }
+      }
+    } else {
+      const tenantClusters = await clusterRepo.getKeyClustersForTenant(tenantId);
+      for (const [kId, summary] of tenantClusters.entries()) {
+        clusterMap.set(kId, summary);
+      }
+    }
+  } catch (err: unknown) {
+    logger.warn("key_clusters_read_failed", { error: err });
   }
 
   const formattedKeys: FormattedKeyItem[] = rows.map((row) => {
     const metric = metricsMap.get(row.id);
     const coordEntry = coordCounterMap.get(row.id);
+    const clusterInfo = clusterMap.get(row.id);
     const normStatus = normaliseKeyStatus(row.status, row.community_routing_status);
 
     const isOwner = isGlobal ? true : row.tenant_id === tenantId;
@@ -190,12 +217,27 @@ export async function handleGetKeys(
       cooldown_until: toEpochMs(row.circuit_open_until),
       created_at: createdMs,
       pool_type: normalisePoolType(row.pool_type),
-      community_routing_status: row.community_routing_status ?? "OBSERVATION",
-      observation_until: toEpochMs(row.observation_until),
+      community_routing_status:
+        normalisePoolType(row.pool_type) === "COMMUNITY"
+          ? (row.community_routing_status ?? "OBSERVATION")
+          : null,
+      observation_until:
+        normalisePoolType(row.pool_type) === "COMMUNITY"
+          ? toEpochMs(row.observation_until)
+          : null,
       dispatches_today: coordEntry?.dispatchedToday ?? 0,
       dispatches_communal: coordEntry?.dispatchedCommunal ?? 0,
+      ...(clusterInfo && clusterInfo.clusterSize > 1
+        ? {
+            quota_cluster_id: clusterInfo.clusterId,
+            cluster_size: clusterInfo.clusterSize,
+          }
+        : {}),
       ...(isGlobal ? { tenant_id: row.tenant_id } : {}),
       is_owner: isOwner,
+      ...(clusterInfo
+        ? { quota_cluster_id: clusterInfo.clusterId, cluster_size: clusterInfo.clusterSize }
+        : {}),
     };
 
     return formattedKey;
@@ -204,6 +246,7 @@ export async function handleGetKeys(
   return Response.json(formattedKeys, {
     headers: {
       "Cache-Control": "no-store, no-cache, must-revalidate",
+      ...(degraded.length > 0 ? { "x-kc-degraded": degraded.join(",") } : {}),
     },
   });
 }

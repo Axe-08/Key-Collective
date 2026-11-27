@@ -6,7 +6,8 @@
  * - GEMINI.md Constitution: No Plaintext Keys leaked, strict TypeScript.
  */
 
-import { HOP_BY_HOP_HEADERS, CLIENT_AUTH_HEADERS } from "./types";
+import { HOP_BY_HOP_HEADERS, CLIENT_AUTH_HEADERS, INTERNAL_HEADER_PREFIXES } from "./types";
+import { isNativeGoogleEndpoint } from "./urls";
 
 /**
  * Parses HTTP Retry-After header value into integer seconds.
@@ -52,6 +53,7 @@ export function rewriteHeaders(
   options: {
     stream?: boolean;
     anthropicVersion?: string;
+    endpoint?: string;
   } = {}
 ): Headers {
   const result = new Headers();
@@ -74,6 +76,10 @@ export function rewriteHeaders(
       }
       // Strip client-side authentication and routing headers
       if (CLIENT_AUTH_HEADERS.includes(lower)) {
+        continue;
+      }
+      // Strip internal Key Collective headers (RA-02): tenant ids and trace ids never go upstream
+      if (INTERNAL_HEADER_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
         continue;
       }
       // Strip internal Cloudflare edge routing headers
@@ -107,8 +113,11 @@ export function rewriteHeaders(
         result.set("anthropic-version", options.anthropicVersion ?? "2023-06-01");
       }
     } else if (normProvider === "google" || normProvider === "gemini") {
-      result.set("x-goog-api-key", apiKey);
-      result.set("authorization", `Bearer ${apiKey}`);
+      if (isNativeGoogleEndpoint(options.endpoint)) {
+        result.set("x-goog-api-key", apiKey);
+      } else {
+        result.set("authorization", `Bearer ${apiKey}`);
+      }
     } else {
       // Standard OpenAI-compatible providers (OpenAI, Groq, DeepSeek, Mistral, Together, Cohere)
       result.set("authorization", `Bearer ${apiKey}`);

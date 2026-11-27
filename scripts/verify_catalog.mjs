@@ -53,6 +53,10 @@ function parseCatalogEntries(source) {
   for (let i = 0; i < ids.length; i++) {
     entries.push({ id: ids[i], provider: providers[i] });
   }
+  // Gemini entries are declared through the gemini("<id>", ...) helper.
+  for (const m of source.matchAll(/\bgemini\(\s*"([^"]+)"/g)) {
+    entries.push({ id: m[1], provider: "google" });
+  }
   return entries;
 }
 
@@ -81,7 +85,26 @@ async function fetchProviderModelIds(provider) {
 
   const json = await res.json();
   const data = Array.isArray(json?.data) ? json.data : [];
-  return new Set(data.map((m) => m.id));
+  // Google's OpenAI-compatible listing returns ids as "models/<id>"; the catalog stores "<id>".
+  const ids = new Set(data.map((m) => String(m.id).replace(/^models\//, "")));
+
+  // For Google, also query native /v1beta/models to cover embeddings, decisions, live, and agent models.
+  if (provider === "google") {
+    const nativeRes = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
+      headers: { "x-goog-api-key": apiKey },
+    });
+    if (nativeRes.ok) {
+      const nativeJson = await nativeRes.json();
+      const models = Array.isArray(nativeJson?.models) ? nativeJson.models : [];
+      for (const m of models) {
+        if (m?.name) {
+          ids.add(String(m.name).replace(/^models\//, ""));
+        }
+      }
+    }
+  }
+
+  return ids;
 }
 
 async function main() {

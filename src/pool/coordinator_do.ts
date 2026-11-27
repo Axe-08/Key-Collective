@@ -23,6 +23,9 @@ import { commonsEnforcement, recordWouldDeny } from "./enforcement";
 import { nextProviderReset } from "../providers/config";
 import { Clock, systemClock } from "../utils/clock";
 import { Logger } from "../utils/logger";
+import { DEFAULT_MODEL_DEFINITIONS } from "../router/registry/catalog";
+import { BUCKET_MS, WINDOW_MS, detectCoTrippingClusters } from "./co_tripping";
+import { ClusterRepository } from "../storage/repositories/clusters";
 import type { WorkerEnv } from "../worker/auth/index";
 
 export type CoordinatorKeyStatus =
@@ -61,6 +64,7 @@ export interface CoordinatorLease {
   ownerTenantId: string;
   provider: string;
   source: "own_community" | "borrowed";
+  clusterSize?: number;
 }
 
 export interface CoordinatorKeyClassificationResult {
@@ -159,6 +163,11 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
   constructor(ctx: DurableObjectState, env: WorkerEnv = {}) {
     super(ctx, env);
+    const idName = (this.ctx.id as { name?: string }).name;
+    if (idName?.startsWith("pool:")) {
+      const canonicalProvider = canonicalCoordinatorProvider(idName.slice(5));
+      this.setMeta("provider", canonicalProvider);
+    }
     const bootstrapAlarm = async () => {
       if (
         typeof this.ctx.storage?.getAlarm === "function" &&
@@ -262,6 +271,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         cu_served INTEGER NOT NULL DEFAULT 0,
         classification TEXT,
         effective_rpd INTEGER,
+        cooldown_until INTEGER,
+        rpd_exhausted_until INTEGER,
         PRIMARY KEY (key_id, model)
       );
       CREATE TABLE IF NOT EXISTS key_drain_history (
@@ -308,7 +319,38 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS trip_windows (
+        key_id TEXT NOT NULL,
+        window_id INTEGER NOT NULL,
+        bitset INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (key_id, window_id)
+      );
+      CREATE TABLE IF NOT EXISTS key_clusters (
+        key_id TEXT PRIMARY KEY,
+        cluster_id TEXT NOT NULL,
+        cluster_size INTEGER NOT NULL,
+        shared_rpm_cap INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cluster_minute_counts (
+        cluster_id TEXT PRIMARY KEY,
+        minute INTEGER NOT NULL,
+        minute_count INTEGER NOT NULL DEFAULT 0
+      );
     `);
+    // Idempotent column upgrades for pre-v4.5 DO instances.
+    const kmsCols = new Set(
+      sql
+        .exec("PRAGMA table_info(key_model_stats)")
+        .toArray()
+        .map((r) => String(r.name ?? ""))
+    );
+    if (!kmsCols.has("cooldown_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN cooldown_until INTEGER");
+    }
+    if (!kmsCols.has("rpd_exhausted_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN rpd_exhausted_until INTEGER");
+    }
     this.schemaInitialized = true;
     return sql;
   }
@@ -439,6 +481,9 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     const currentMinute = Math.floor(now / 60_000);
     const currentDay = new Date(now).toISOString().slice(0, 10);
 
+    // Promote OBSERVATION keys whose observation period has ended
+    await this.promoteObservationKeys(false, now);
+
     // Reactivate COOLDOWN keys whose cooldown/reactivate timestamp has elapsed
     sql.exec(
       `UPDATE keys
@@ -447,6 +492,20 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           AND COALESCE(reactivate_at, cooldown_until) IS NOT NULL
           AND COALESCE(reactivate_at, cooldown_until) <= ?`,
       now,
+      now
+    );
+
+    // Clear expired per-model cooldowns / RPD exhaustion markers
+    sql.exec(
+      `UPDATE key_model_stats
+          SET cooldown_until = NULL
+        WHERE cooldown_until IS NOT NULL AND cooldown_until <= ?`,
+      now
+    );
+    sql.exec(
+      `UPDATE key_model_stats
+          SET rpd_exhausted_until = NULL
+        WHERE rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until <= ?`,
       now
     );
 
@@ -510,7 +569,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       `UPDATE key_model_stats
           SET dispatches_today = 0,
               dispatches_communal = 0,
-              cu_served = 0
+              cu_served = 0,
+              rpd_exhausted_until = NULL
         WHERE key_id IN (SELECT key_id FROM keys WHERE day_bucket != ?)`,
       currentDay
     );
@@ -788,9 +848,11 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
    * Checks whether `tenant` owns at least one promoted community key in this provider shard (WP-5.7 T-5.7.1).
    */
   public async isEyeForEyeAccessible(tenant: string, provider?: string): Promise<boolean> {
+    const now = this.clock.now();
+    await this.promoteObservationKeys(false, now);
     const sql = this.ensureSchema();
     const providerFilter = provider ? canonicalCoordinatorProvider(provider) : null;
-    const rows = sql
+    let rows = sql
       .exec(
         `SELECT 1 FROM keys
           WHERE owner = ?
@@ -802,6 +864,30 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         providerFilter
       )
       .toArray();
+
+    if (rows.length === 0 && this.env?.DB) {
+      const keyCount = Number(
+        sql.exec("SELECT COUNT(*) AS c FROM keys").toArray()[0]?.c ?? 0
+      );
+      const lastReconcile = Number(this.getMeta("last_reconcile_ms") ?? "0");
+      if (keyCount === 0 || now - lastReconcile > 30_000) {
+        await this.reconcile(providerFilter ?? undefined);
+        await this.promoteObservationKeys(false, now);
+        rows = sql
+          .exec(
+            `SELECT 1 FROM keys
+              WHERE owner = ?
+                AND (status = 'ACTIVE' OR (status = 'COOLDOWN' AND observation_until IS NULL))
+                AND (? IS NULL OR provider = ?)
+              LIMIT 1`,
+            tenant,
+            providerFilter,
+            providerFilter
+          )
+          .toArray();
+      }
+    }
+
     return rows.length > 0;
   }
 
@@ -832,6 +918,10 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
 
     const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
 
     interface CandidateRow {
       key_id: string;
@@ -862,11 +952,26 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.minute_count < k.rpm_limit
               AND k.day_count < k.rpd_limit
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
     } else {
@@ -888,7 +993,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             "eye_for_eye",
             req.tenant,
             `provider=${providerFilter ?? this.getMeta("provider") ?? "unknown"}`,
-            effectiveEnv
+            effectiveEnv,
+            (p) => this.ctx.waitUntil(p)
           );
         }
       }
@@ -954,7 +1060,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             "brake",
             req.tenant,
             `share=${tenantUnits5min}/${poolUnits5min};borrowers=${activeBorrowers}`,
-            effectiveEnv
+            effectiveEnv,
+            (p) => this.ctx.waitUntil(p)
           );
         }
       }
@@ -972,13 +1079,112 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.minute_count < k.rpm_limit
               AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
+    }
+
+    if (rawRows.length === 0 && this.env?.DB) {
+      const keyCount = Number(
+        sql.exec("SELECT COUNT(*) AS c FROM keys").toArray()[0]?.c ?? 0
+      );
+      const lastReconcile = Number(this.getMeta("last_reconcile_ms") ?? "0");
+      if (keyCount === 0 || now - lastReconcile > 30_000) {
+        await this.reconcile(providerFilter ?? undefined);
+        await this.promoteObservationKeys(false, now);
+        if (req.ownOnly) {
+          rawRows = sql
+            .exec(
+              `SELECT k.key_id, k.owner, k.provider, k.status, k.rpm_limit, k.rpd_limit,
+                      k.minute_count, k.day_count, k.classification, k.priority_boost,
+                      COALESCE(d.debt_cu, 0) AS debt_cu
+                 FROM keys k
+                 LEFT JOIN owner_debts d ON d.owner = k.owner
+                WHERE k.owner = ?
+                  AND k.status IN ('ACTIVE', 'OBSERVATION')
+                  AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
+                  AND k.minute_count < k.rpm_limit
+                  AND k.day_count < k.rpd_limit
+                  AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                         )
+                    )
+                  )
+                ORDER BY k.key_id ASC`,
+              req.tenant,
+              now,
+              providerFilter,
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
+            )
+            .toArray();
+        } else {
+          rawRows = sql
+            .exec(
+              `SELECT k.key_id, k.owner, k.provider, k.status, k.rpm_limit, k.rpd_limit,
+                      k.minute_count, k.day_count, k.classification, k.priority_boost,
+                      COALESCE(d.debt_cu, 0) AS debt_cu
+                 FROM keys k
+                 LEFT JOIN owner_debts d ON d.owner = k.owner
+                WHERE k.status = 'ACTIVE'
+                  AND k.owner != ?
+                  AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
+                  AND k.minute_count < k.rpm_limit
+                  AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
+                  AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                         )
+                    )
+                  )
+                ORDER BY k.key_id ASC`,
+              req.tenant,
+              now,
+              providerFilter,
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
+            )
+            .toArray();
+        }
+      }
     }
 
     if (rawRows.length === 0) {
@@ -1020,6 +1226,47 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       priority_boost: toSafeInt(r.priority_boost ?? 0),
       debt_cu: toSafeInt(r.debt_cu ?? 0),
     }));
+
+    // ADR-006: Filter out keys belonging to a cluster whose shared RPM cap is exhausted this minute
+    const currentMinute = Math.floor(now / 60_000);
+    const clusterByKey = new Map<
+      string,
+      { clusterId: string; clusterSize: number; sharedRpmCap: number }
+    >();
+    const clusterRows = sql
+      .exec("SELECT key_id, cluster_id, cluster_size, shared_rpm_cap FROM key_clusters")
+      .toArray();
+    for (const cr of clusterRows) {
+      if (typeof cr.key_id === "string" && typeof cr.cluster_id === "string") {
+        clusterByKey.set(cr.key_id, {
+          clusterId: cr.cluster_id,
+          clusterSize: toSafeInt(cr.cluster_size),
+          sharedRpmCap: Math.max(1, toSafeInt(cr.shared_rpm_cap)),
+        });
+      }
+    }
+    if (clusterByKey.size > 0) {
+      const clusterCounts = new Map<string, number>();
+      const cmRows = sql
+        .exec(
+          "SELECT cluster_id, minute_count FROM cluster_minute_counts WHERE minute = ?",
+          currentMinute
+        )
+        .toArray();
+      for (const cm of cmRows) {
+        if (typeof cm.cluster_id === "string") {
+          clusterCounts.set(cm.cluster_id, toSafeInt(cm.minute_count));
+        }
+      }
+      candidates = candidates.filter((c) => {
+        const cl = clusterByKey.get(c.key_id);
+        if (!cl) return true;
+        return (clusterCounts.get(cl.clusterId) ?? 0) < cl.sharedRpmCap;
+      });
+      if (candidates.length === 0) {
+        return null;
+      }
+    }
 
     const cappedOwners = new Set<string>();
     let shareCapPct = 100;
@@ -1113,7 +1360,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         "share_cap",
         chosen.owner,
         `cap=${shareCapPct}%`,
-        this.getEffectiveEnv()
+        this.getEffectiveEnv(),
+        (p) => this.ctx.waitUntil(p)
       );
     }
 
@@ -1144,12 +1392,161 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       now
     );
 
+    const chosenCluster = clusterByKey.get(chosen.key_id);
+    if (chosenCluster) {
+      sql.exec(
+        `INSERT INTO cluster_minute_counts (cluster_id, minute, minute_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(cluster_id) DO UPDATE SET
+           minute = excluded.minute,
+           minute_count = CASE
+             WHEN cluster_minute_counts.minute = excluded.minute
+             THEN cluster_minute_counts.minute_count + 1
+             ELSE 1
+           END`,
+        chosenCluster.clusterId,
+        currentMinute
+      );
+    }
+
     return {
       leaseId,
       keyId: chosen.key_id,
       ownerTenantId: chosen.owner,
       provider: chosen.provider,
       source: req.ownOnly ? "own_community" : "borrowed",
+      ...(chosenCluster ? { clusterSize: chosenCluster.clusterSize } : {}),
+    };
+  }
+
+  /**
+   * Leases a specific pinned COMMUNITY key by `keyId` for Layer-1 session affinity (T-M2.3.2).
+   * Returns `null` if missing, quarantined, in cooldown, RPM/RPD exhausted, or disallowed.
+   */
+  public async leaseSpecific(req: {
+    keyId: string;
+    tenant: string;
+    provider?: string;
+    estimateCu?: number | bigint;
+    model?: string;
+    allowBorrowed?: boolean;
+  }): Promise<CoordinatorLease | null> {
+    const sql = this.ensureSchema();
+    const now = this.clock.now();
+    await this.promoteAndResetBuckets(now);
+
+    const override = await this.getProviderOverride();
+    if (override && override.state === "TRIPPED") {
+      return null;
+    }
+
+    const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
+
+    const queryKey = () =>
+      sql
+        .exec(
+          `SELECT key_id, owner, provider, status, rpm_limit, rpd_limit, effective_rpd,
+                  minute_count, day_count, cooldown_until
+             FROM keys
+            WHERE key_id = ?
+              AND (? IS NULL OR provider = ?)
+            LIMIT 1`,
+          req.keyId,
+          providerFilter,
+          providerFilter
+        )
+        .toArray()[0];
+
+    let row = queryKey();
+    if (!row && this.env?.DB) {
+      await this.reconcile(providerFilter ?? undefined);
+      await this.promoteObservationKeys(false, now);
+      row = queryKey();
+    }
+    if (!row) {
+      return null;
+    }
+
+    const owner = String(row.owner);
+    const isOwn = owner === req.tenant;
+    const status = String(row.status);
+    if (!isOwn) {
+      if (req.allowBorrowed === false || status !== "ACTIVE") {
+        return null;
+      }
+    } else if (status !== "ACTIVE" && status !== "OBSERVATION") {
+      return null;
+    }
+
+    const cooldownUntil = row.cooldown_until !== null && row.cooldown_until !== undefined ? Number(row.cooldown_until) : null;
+    if (cooldownUntil !== null && cooldownUntil > now) {
+      return null;
+    }
+
+    const rpmLimit = Number(row.rpm_limit ?? 0);
+    const rpdLimit = Number(row.rpd_limit ?? 0);
+    const effectiveRpd = row.effective_rpd !== null && row.effective_rpd !== undefined ? Number(row.effective_rpd) : rpdLimit;
+    const minRpd = isOwn ? rpdLimit : Math.min(rpdLimit, effectiveRpd);
+    if (Number(row.minute_count ?? 0) >= rpmLimit || Number(row.day_count ?? 0) >= minRpd) {
+      return null;
+    }
+
+    if (requestedModel) {
+      const blockedModel = sql
+        .exec(
+          `SELECT 1 FROM key_model_stats
+            WHERE key_id = ? AND model = ?
+              AND ((cooldown_until IS NOT NULL AND cooldown_until > ?)
+                OR (rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until > ?))
+            LIMIT 1`,
+          req.keyId,
+          requestedModel,
+          now,
+          now
+        )
+        .toArray();
+      if (blockedModel.length > 0) {
+        return null;
+      }
+    }
+
+    const borrowedInt = isOwn ? 0 : 1;
+    const estCu = req.estimateCu !== undefined ? parseInt(String(req.estimateCu), 10) || 0 : 0;
+    const leaseModel = requestedModel ?? "default";
+    const leaseId = `lease_${now.toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+
+    sql.exec(
+      `UPDATE keys
+          SET minute_count = minute_count + 1,
+              day_count = day_count + 1,
+              updated_at = ?
+        WHERE key_id = ?`,
+      now,
+      req.keyId
+    );
+
+    sql.exec(
+      `INSERT INTO leases (lease_id, key_id, tenant, borrowed, est_cu, model, created_at, settled_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      leaseId,
+      req.keyId,
+      req.tenant,
+      borrowedInt,
+      estCu,
+      leaseModel,
+      now
+    );
+
+    return {
+      leaseId,
+      keyId: req.keyId,
+      ownerTenantId: owner,
+      provider: String(row.provider),
+      source: isOwn ? "own_community" : "borrowed",
     };
   }
 
@@ -1323,17 +1720,32 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       } else if (norm === "rpd_exhausted" || norm === "rpm_limited" || norm === "cooldown") {
         const cooldownTarget =
           norm === "rpd_exhausted"
-            ? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
+            ? until ?? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
             : until ?? now + 60_000;
-        await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
-        if (hasDb) {
-          await db!
-            .prepare(
-              "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
-            )
-            .bind(now, keyId)
-            .run();
+
+        if (norm === "rpd_exhausted" && resolvedModel !== "default") {
+          sql.exec(
+            `UPDATE key_model_stats
+                SET rpd_exhausted_until = ?,
+                    cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            cooldownTarget,
+            cooldownTarget,
+            keyId,
+            resolvedModel
+          );
+        } else {
+          await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
+          if (hasDb) {
+            await db!
+              .prepare(
+                "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
+              )
+              .bind(now, keyId)
+              .run();
+          }
         }
+        this.recordTrip429(keyId, now);
         if (norm === "rpd_exhausted") {
           classificationResult = await this.evaluateKeyClassificationOnExhaustion(
             keyId,
@@ -1342,6 +1754,24 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             now
           );
         }
+      } else if (norm === "upstream_error") {
+        if (resolvedModel !== "default") {
+          const shortCooldown = until ?? now + 15_000;
+          sql.exec(
+            `UPDATE key_model_stats
+                SET cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            shortCooldown,
+            keyId,
+            resolvedModel
+          );
+        }
+      } else if (norm === "model_unavailable") {
+        // WP-F.2 RA-05: the model is gone, not the key. No status change.
+        new Logger({ traceId: "lease-settle", tenantId: tenant ?? "unknown" }).warn(
+          "upstream model unavailable; key left unchanged",
+          { outcome: "model_unavailable", keyId, provider: keyProvider, modelId: resolvedModel }
+        );
       } else if (norm === "ok") {
         if (hasDb) {
           await db!
@@ -1400,7 +1830,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     if (keyRows.length === 0) return undefined;
 
     const kRow = keyRows[0];
-    const dailyLimit = Math.max(1, Number(kRow.rpd_limit ?? 1500));
+    const catalogRpd = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === model)?.rpdLimit;
+    const dailyLimit = Math.max(1, Number(catalogRpd ?? kRow.rpd_limit ?? 1500));
     let drainState: "OK" | "DRAINED" =
       String(kRow.drain_state ?? "OK") === "DRAINED" ? "DRAINED" : "OK";
     let effectiveRpd: number | null =
@@ -1558,7 +1989,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           indexes: [keyId],
         });
       } catch (err) {
-        void err;
+        this.log("classification").debug("telemetry_drop", { site: "key_classification", error: err });
       }
     }
 
@@ -1780,8 +2211,9 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
    * Returns summary statistics for this coordinator shard.
    */
   public async stats(): Promise<CoordinatorStats> {
-    const sql = this.ensureSchema();
     const now = this.clock.now();
+    await this.promoteObservationKeys(false, now);
+    const sql = this.ensureSchema();
     const cutoffMinute = Math.floor((now - BORROWER_WINDOW_MINUTES * 60_000) / 60_000);
 
     const keyAgg = sql
@@ -1888,6 +2320,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     dispatchedToday: number;
     dispatchedCommunal: number;
   }> {
+    const now = this.clock.now();
+    await this.promoteObservationKeys(false, now);
     const sql = this.ensureSchema();
     const row =
       sql
@@ -1916,6 +2350,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
   public async getOwnerCommunityKeys(
     owner: string
   ): Promise<Array<{ keyId: string; provider: string; status: CoordinatorKeyStatus }>> {
+    const now = this.clock.now();
+    await this.promoteObservationKeys(false, now);
     const sql = this.ensureSchema();
     const rows = sql
       .exec(
@@ -1950,6 +2386,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       }
     >
   > {
+    const now = this.clock.now();
+    await this.promoteObservationKeys(false, now);
     const sql = this.ensureSchema();
     const filterSet = keyIds && keyIds.length > 0 ? new Set(keyIds) : null;
     const rows = sql
@@ -1981,6 +2419,178 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     return out;
   }
 
+  private log(traceId: string): Logger {
+    return new Logger({ traceId, tenantId: this.getMeta("provider") ?? "coordinator" });
+  }
+
+  /**
+   * Pushes this shard's band cap to the `pool:bands` coordinator when the last
+   * delivered value differs from the current one. A failed push is logged and the
+   * marker is left stale, so the next alarm retries.
+   */
+  private async pushBandIfDirty(): Promise<void> {
+    const bandCapRaw = this.getMeta("pool:band_cap");
+    const shardProv = this.getMeta("provider");
+    if (!bandCapRaw || !shardProv || this.getMeta("pool:band_pushed") === bandCapRaw) {
+      return;
+    }
+    const coordNs = this.getEffectiveEnv().POOL_COORDINATOR as
+      | { idFromName?: (name: string) => unknown; get?: (id: unknown) => unknown }
+      | undefined;
+    if (!coordNs || typeof coordNs.idFromName !== "function" || typeof coordNs.get !== "function") {
+      return;
+    }
+    let utilisationPct = 0;
+    const bandsRaw = this.getMeta("pool:bands");
+    if (bandsRaw) {
+      try {
+        utilisationPct = Number((JSON.parse(bandsRaw) as { utilisationPct?: number }).utilisationPct ?? 0);
+      } catch (err) {
+        this.log("pool-bands").warn("pool_bands_self_corrupt", { error: err });
+      }
+    }
+    try {
+      const bandsStub = coordNs.get(coordNs.idFromName("pool:bands")) as {
+        setPoolBand?(provider: string, utilisationPct: number, bandCap: number): Promise<void>;
+      };
+      if (typeof bandsStub.setPoolBand === "function") {
+        await bandsStub.setPoolBand(shardProv, utilisationPct, Number(bandCapRaw));
+        this.setMeta("pool:band_pushed", bandCapRaw);
+      }
+    } catch (err) {
+      this.log("pool-bands").error("pool_band_push_failed", { provider: shardProv, error: err });
+    }
+  }
+
+  /**
+   * ADR-006 (T-M5.4.2): Records a 429 trip bit into the current 5-minute window's 30x10s bitset.
+   */
+  public recordTrip429(keyId: string, timestampMs = this.clock.now()): void {
+    const sql = this.ensureSchema();
+    const windowId = Math.floor(timestampMs / WINDOW_MS);
+    const bucket = Math.min(
+      29,
+      Math.max(0, Math.floor((timestampMs % WINDOW_MS) / BUCKET_MS))
+    );
+    const bit = 1 << bucket;
+    sql.exec(
+      `INSERT INTO trip_windows (key_id, window_id, bitset)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key_id, window_id) DO UPDATE SET
+         bitset = trip_windows.bitset | excluded.bitset`,
+      keyId,
+      windowId,
+      bit
+    );
+  }
+
+  /**
+   * ADR-006 (T-M5.4.2): Detects co-tripping key clusters across >= 3 5-minute windows
+   * and updates both DO `key_clusters` and D1 `quota_clusters`.
+   */
+  public async runCoTrippingDetection(now = this.clock.now()): Promise<void> {
+    const sql = this.ensureSchema();
+    const currentWindowId = Math.floor(now / WINDOW_MS);
+    sql.exec("DELETE FROM trip_windows WHERE window_id < ?", currentWindowId - 6);
+
+    const rows = sql
+      .exec(
+        `SELECT key_id, window_id, bitset
+           FROM trip_windows
+          WHERE window_id >= ?
+          ORDER BY window_id ASC`,
+        currentWindowId - 4
+      )
+      .toArray();
+
+    const byWindow = new Map<number, Map<string, number>>();
+    for (const r of rows) {
+      const winId = Number(r.window_id);
+      const keyId = String(r.key_id ?? "");
+      const bitset = Number(r.bitset ?? 0);
+      if (!keyId || bitset === 0) continue;
+      let winMap = byWindow.get(winId);
+      if (!winMap) {
+        winMap = new Map<string, number>();
+        byWindow.set(winId, winMap);
+      }
+      winMap.set(keyId, bitset);
+    }
+
+    const activeRow = sql
+      .exec("SELECT COUNT(*) AS cnt FROM keys WHERE status != 'REVOKED'")
+      .toArray()[0];
+    const totalActiveKeys = Number(activeRow?.cnt ?? 0);
+    const windows = Array.from(byWindow.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, m]) => m);
+
+    const detected = detectCoTrippingClusters(windows, totalActiveKeys);
+    if (detected.length === 0) {
+      return;
+    }
+
+    const provider = this.getMeta("provider") ?? "google";
+    const clusterRepo =
+      this.env?.DB && typeof this.env.DB.prepare === "function"
+        ? new ClusterRepository(this.env.DB)
+        : null;
+
+    for (const memberIds of detected) {
+      if (memberIds.length < 2) continue;
+      const clusterId = `cl_${memberIds[0]}`;
+      let minRpm = 30;
+      const members: Array<{ keyId: string; tenantId: string }> = [];
+
+      for (const kId of memberIds) {
+        const kRow = sql
+          .exec("SELECT owner, rpm_limit FROM keys WHERE key_id = ?", kId)
+          .toArray()[0];
+        if (kRow && typeof kRow.owner === "string") {
+          const rpm = Math.max(1, Number(kRow.rpm_limit ?? 30));
+          if (rpm < minRpm) minRpm = rpm;
+          members.push({ keyId: kId, tenantId: kRow.owner });
+        }
+      }
+
+      if (members.length < 2) continue;
+
+      for (const m of members) {
+        sql.exec(
+          `INSERT INTO key_clusters (key_id, cluster_id, cluster_size, shared_rpm_cap, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(key_id) DO UPDATE SET
+             cluster_id = excluded.cluster_id,
+             cluster_size = excluded.cluster_size,
+             shared_rpm_cap = excluded.shared_rpm_cap,
+             updated_at = excluded.updated_at`,
+          m.keyId,
+          clusterId,
+          members.length,
+          minRpm,
+          now
+        );
+      }
+
+      if (clusterRepo) {
+        await clusterRepo
+          .upsertCluster({
+            clusterId,
+            provider,
+            sharedRpmCap: minRpm,
+            updatedAt: now,
+            members,
+          })
+          .catch((err: unknown) => {
+            this.log("co_tripping").warn("cluster_d1_sync_failed", {
+              clusterId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    }
+  }
+
   /**
    * 60-second alarm:
    * - Promotes OBSERVATION keys past `observation_until`
@@ -1995,6 +2605,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     await this.promoteObservationKeys(false, now);
     await this.promoteAndResetBuckets(now);
+    await this.runCoTrippingDetection(now);
 
     // Prune expired brakes and old borrower_window / owner_service_window / settled_leases / latency_samples
     sql.exec("DELETE FROM brakes WHERE until <= ?", now);
@@ -2019,7 +2630,6 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           : st.utilisationPct < 95
           ? 150
           : 100;
-      const prevBandCap = Number(this.getMeta("pool:band_cap") ?? "0");
       this.setMeta("pool:band_cap", String(bandCap));
       this.setMeta(
         "pool:bands",
@@ -2029,28 +2639,9 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           updatedAt: now,
         })
       );
-      const shardProv = this.getMeta("provider");
-      const coordNs = (this.env as unknown as { POOL_COORDINATOR?: DurableObjectNamespace })
-        ?.POOL_COORDINATOR;
-      if (
-        prevBandCap !== bandCap &&
-        shardProv &&
-        coordNs &&
-        typeof coordNs.idFromName === "function" &&
-        typeof coordNs.get === "function"
-      ) {
-        try {
-          const bandsStub = coordNs.get(coordNs.idFromName("pool:bands")) as unknown as {
-            setPoolBand?(provider: string, utilisationPct: number, bandCap: number): Promise<void>;
-          };
-          if (typeof bandsStub.setPoolBand === "function") {
-            await bandsStub.setPoolBand(shardProv, st.utilisationPct, bandCap);
-          }
-        } catch (err) {
-          void err;
-        }
-      }
     }
+
+    await this.pushBandIfDirty();
 
     // Expire ROTATING project hashes into TOMBSTONED after 30 minutes (WP-5.11 T-5.11.3)
     if (this.env?.DB && typeof this.env.DB.prepare === "function") {
@@ -2065,8 +2656,9 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       )
         .bind(14 * 86_400_000, now, now)
         .run()
-        .catch((err) => {
-          void err;
+        .catch((err: unknown) => {
+          // Idempotent: the next alarm runs the same UPDATE again.
+          this.log("alarm").error("project_hash_tombstone_failed", { error: err });
         });
     }
 
@@ -2124,7 +2716,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       try {
         map = JSON.parse(existingRaw) as typeof map;
       } catch (err) {
-        void err;
+        this.log("pool-bands").warn("pool_bands_map_corrupt", { error: err });
       }
     }
     map[canon] = {
@@ -2150,7 +2742,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           { utilisationPct: number; bandCap: number; updatedAt: number }
         >;
       } catch (err) {
-        void err;
+        this.log("pool-bands").warn("pool_bands_map_corrupt", { error: err });
       }
     }
     const selfBands = this.getMeta("pool:bands");
@@ -2164,7 +2756,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         };
         return { [prov]: parsed };
       } catch (err) {
-        void err;
+        this.log("pool-bands").warn("pool_bands_self_corrupt", { error: err });
       }
     }
     return {};

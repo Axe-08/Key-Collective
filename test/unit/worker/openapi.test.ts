@@ -42,4 +42,14 @@ describe("OpenAPI Specification (T-2.7.4)", () => {
       expect(path.startsWith("/v1")).toBe(false);
     }
   });
+
+  it("includes v4.5 utility & native Gemini paths and /v1/models modality/quota fields (T-M3.2.1)", () => {
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/embeddings");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/models/{model}:generateContent");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/models/{model}:streamGenerateContent");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/models/{model}:embedContent");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/interactions");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/interactions/{id}");
+    expect(OPENAPI_SPEC.paths).toHaveProperty("/decisions");
+  });
 });

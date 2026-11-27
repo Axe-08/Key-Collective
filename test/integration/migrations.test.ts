@@ -95,7 +95,7 @@ describe("migrations integration", () => {
         prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
         cost_microdollars, latency_ms, status_code, created_at
       ) VALUES (
-        'evt_fixture_1', 'req_fixture_1', 'default', 'key_default_healthy', 'gemini', 'gemini-2.0-flash',
+        'evt_fixture_1', 'req_fixture_1', 'default', 'key_default_healthy', 'gemini', 'gemini-3.5-flash',
         1000, 500, 0, 0, 450, 120, 200, '2024-03-01T12:00:00.000Z'
       )
     `).run();
@@ -105,7 +105,7 @@ describe("migrations integration", () => {
         tenant_id, day, provider, model_id,
         total_requests, total_tokens, total_cost_microdollars
       ) VALUES (
-        'default', '2024-03-01', 'gemini', 'gemini-2.0-flash',
+        'default', '2024-03-01', 'gemini', 'gemini-3.5-flash',
         1, 1500, 450
       )
     `).run();
@@ -504,11 +504,11 @@ describe("migrations integration", () => {
     expect(cols.results.map((c) => c.name)).toContain("drain_state");
 
     await env.DB.prepare(
-      "INSERT INTO key_daily_stats (key_id, day, model, dispatched, communal, cu_served, classification) VALUES ('k_daily_1', '2026-10-01', 'gemini-2.0-flash', 100, 85, 1700, 'HERO')",
+      "INSERT INTO key_daily_stats (key_id, day, model, dispatched, communal, cu_served, classification) VALUES ('k_daily_1', '2026-10-01', 'gemini-3.5-flash', 100, 85, 1700, 'HERO')",
     ).run();
 
     const row = await env.DB.prepare(
-      "SELECT key_id, day, model, dispatched, communal, cu_served, classification FROM key_daily_stats WHERE key_id = 'k_daily_1' AND day = '2026-10-01' AND model = 'gemini-2.0-flash'",
+      "SELECT key_id, day, model, dispatched, communal, cu_served, classification FROM key_daily_stats WHERE key_id = 'k_daily_1' AND day = '2026-10-01' AND model = 'gemini-3.5-flash'",
     ).first<{
       key_id: string;
       day: string;
@@ -522,7 +522,7 @@ describe("migrations integration", () => {
     expect(row).toEqual({
       key_id: "k_daily_1",
       day: "2026-10-01",
-      model: "gemini-2.0-flash",
+      model: "gemini-3.5-flash",
       dispatched: 100,
       communal: 85,
       cu_served: 1700,
@@ -538,6 +538,35 @@ describe("migrations integration", () => {
 
     const cols = await env.DB.prepare("SELECT name FROM pragma_table_info('project_hash_registry')").all<{ name: string }>();
     expect(cols.results.map((c) => c.name)).toContain("vesting_started_at");
+  });
+  it("0025 creates would_deny_hourly with composite primary key (hour_utc, rule, tenant_hash)", async () => {
+    expect(names).toContain("0025_would_deny_hourly.sql");
+
+    await resetToEmptyDatabase(env.DB);
+    await applyMigrations(env.DB, migrations.filter((m) => m.name <= "0025_would_deny_hourly.sql"));
+
+    const cols = await env.DB.prepare(
+      "SELECT name, pk, \"notnull\" AS nn, dflt_value FROM pragma_table_info('would_deny_hourly') ORDER BY cid",
+    ).all<{ name: string; pk: number; nn: number; dflt_value: string | null }>();
+    expect(cols.results.map((c) => c.name)).toEqual(["hour_utc", "rule", "tenant_hash", "count"]);
+    expect(cols.results.filter((c) => c.pk > 0).map((c) => c.name)).toEqual(["hour_utc", "rule", "tenant_hash"]);
+    const countCol = cols.results.find((c) => c.name === "count");
+    expect(countCol?.nn).toBe(1);
+    expect(countCol?.dflt_value).toBe("0");
+
+    await env.DB.prepare(
+      "INSERT INTO would_deny_hourly (hour_utc, rule, tenant_hash) VALUES (490000, 'brake', 'h1')",
+    ).run();
+    const row = await env.DB.prepare(
+      "SELECT count FROM would_deny_hourly WHERE hour_utc = 490000 AND rule = 'brake' AND tenant_hash = 'h1'",
+    ).first<{ count: number }>();
+    expect(row?.count).toBe(0);
+
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO would_deny_hourly (hour_utc, rule, tenant_hash, count) VALUES (490000, 'brake', 'h1', 3)",
+      ).run(),
+    ).rejects.toThrow();
   });
 });
 

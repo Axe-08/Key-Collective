@@ -3,7 +3,12 @@
  * Capability Filter domain types and contracts.
  */
 
-import { ModelProvider } from "../../types/models";
+import { ModelDef, ModelProvider } from "../../types/models";
+
+/**
+ * ModelDef already carries optional tpmLimit and ModelModality fields from M1-A.
+ */
+export type TpmAwareModelDef = ModelDef;
 
 /**
  * Capability requirements extracted from an incoming request or specified explicitly.
@@ -11,6 +16,10 @@ import { ModelProvider } from "../../types/models";
 export interface CapabilityRequirements {
   /** Minimum context length (prompt + output tokens) in tokens */
   minContextLength?: number;
+  /** Estimated prompt tokens checked against 85% of model tpmLimit */
+  estimatedPromptTokens?: number;
+  /** Requested routing modality (e.g. 'auto', 'chat', 'agent', 'embedding') */
+  modality?: string;
   /** Minimum max output / completion tokens required in tokens */
   maxOutputTokens?: number;
   /** Whether tool / function calling capability is required */
@@ -23,8 +32,8 @@ export interface CapabilityRequirements {
   requiresStreaming?: boolean;
   /** Upstream provider to filter by (optional) */
   provider?: ModelProvider;
-  /** Maximum allowable input cost per 1M tokens in credit units (bigint) */
-  maxCostPerMTokMicro?: bigint;
+  /** Maximum CU weight (cuBase + cuInPer1k + cuOutPer1k) */
+  maxCuWeight?: bigint;
   /** Whether to only include active models (default: true) */
   onlyActive?: boolean;
 }
@@ -70,8 +79,8 @@ export interface RequirementExtractionOptions {
   defaultMaxOutputTokens?: number;
   /** Provider filter override */
   provider?: ModelProvider;
-  /** Maximum cost ceiling in credit units */
-  maxCostPerMTokMicro?: bigint;
+  /** Maximum CU weight (cuBase + cuInPer1k + cuOutPer1k) */
+  maxCuWeight?: bigint;
   /** Only consider active models (default: true) */
   onlyActive?: boolean;
 }
@@ -88,11 +97,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isCapabilityRequirements(value: unknown): value is CapabilityRequirements {
   if (!isRecord(value)) return false;
+  if ("messages" in value || "model" in value || "modelAlias" in value) return false;
   return (
     ("requiresTools" in value && typeof value.requiresTools === "boolean") ||
     ("requiresVision" in value && typeof value.requiresVision === "boolean") ||
     ("requiresJsonSchema" in value && typeof value.requiresJsonSchema === "boolean") ||
     ("minContextLength" in value && typeof value.minContextLength === "number") ||
-    ("maxOutputTokens" in value && typeof value.maxOutputTokens === "number")
+    ("maxOutputTokens" in value && typeof value.maxOutputTokens === "number") ||
+    ("estimatedPromptTokens" in value && typeof value.estimatedPromptTokens === "number") ||
+    ("modality" in value && typeof value.modality === "string")
   );
 }

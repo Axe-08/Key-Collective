@@ -61,15 +61,14 @@ export class ModelRoutesHandler {
       parent: null,
       context_window: m.contextWindow,
       max_output_tokens: m.maxOutputTokens,
+      modality: m.modality ?? "chat",
+      rpm_limit: m.rpmLimit ?? null,
+      tpm_limit: m.tpmLimit ?? null,
+      rpd_limit: m.rpdLimit ?? null,
       capabilities: {
         supportsTools: m.supportsTools,
         supportsVision: m.supportsVision,
         supportsJsonSchema: m.supportsJsonSchema,
-      },
-      pricing: {
-        input_cost_per_mtok_micro: m.inputCostPerMTokMicro.toString(),
-        output_cost_per_mtok_micro: m.outputCostPerMTokMicro.toString(),
-        cache_read_cost_per_mtok_micro: m.cacheReadCostPerMTokMicro.toString(),
       },
       kc: {
         cu_base: Number(m.cuBase ?? 10),
@@ -116,15 +115,14 @@ export class ModelRoutesHandler {
         parent: null,
         context_window: model.contextWindow,
         max_output_tokens: model.maxOutputTokens,
+        modality: model.modality ?? "chat",
+        rpm_limit: model.rpmLimit ?? null,
+        tpm_limit: model.tpmLimit ?? null,
+        rpd_limit: model.rpdLimit ?? null,
         capabilities: {
           supportsTools: model.supportsTools,
           supportsVision: model.supportsVision,
           supportsJsonSchema: model.supportsJsonSchema,
-        },
-        pricing: {
-          input_cost_per_mtok_micro: model.inputCostPerMTokMicro.toString(),
-          output_cost_per_mtok_micro: model.outputCostPerMTokMicro.toString(),
-          cache_read_cost_per_mtok_micro: model.cacheReadCostPerMTokMicro.toString(),
         },
         kc: {
           cu_base: Number(model.cuBase ?? 10),

@@ -36,7 +36,7 @@ const TOMBSTONE_DURATION_MS = 14 * DAY_MS;
 const KEY_CONSENT_VERSION = "v1.0";
 
 const KEY_FORMATS: Record<"google" | "groq", RegExp> = {
-  google: /^AIza[0-9A-Za-z_-]{35}$/,
+  google: /^(AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{40,80})$/,
   groq: /^gsk_[A-Za-z0-9]{20,}$/,
 };
 
@@ -66,10 +66,14 @@ async function sha256Hex(value: string): Promise<string> {
 async function withinDailyLimit(env: WorkerEnv, tenantId: string): Promise<boolean> {
   const ns = env.RATE_LIMITER as unknown as DurableObjectNamespaceLike | undefined;
   if (!ns || typeof ns.idFromName !== "function") return true;
+  const consoleHost = typeof env.CONSOLE_HOST === "string" ? env.CONSOLE_HOST : "";
+  const apiHost = typeof env.API_HOST === "string" ? env.API_HOST : "";
+  const isDev = consoleHost.includes("-dev") || apiHost.includes("-dev");
+  const limit = isDev ? 100 : SUBMISSIONS_PER_DAY;
   const res = await ns.get(ns.idFromName(`key-submit:${tenantId}`)).fetch("http://rate-limiter/check-limit", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ limit: SUBMISSIONS_PER_DAY, windowMs: DAY_MS }),
+    body: JSON.stringify({ limit, windowMs: DAY_MS }),
   });
   return res.status !== 429;
 }
@@ -122,8 +126,16 @@ export async function handlePostKeys(
   let projectHash: string | null = null;
   let inheritedVestingStartedAt: number | null = null;
   const probe = await forceErrorGcpProbe(rawKey, body.provider);
-  if (probe && "unavailable" in probe && body.pool_type === "COMMUNITY") {
-    return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+  if (probe && "unavailable" in probe) {
+    if (probe.unavailable === "no_project_in_response") {
+      new Logger({ traceId: "key-ingress", tenantId }).warn("gcp_probe_unavailable_fallback", {
+        provider: body.provider,
+        poolType: body.pool_type,
+        reason: probe.unavailable,
+      });
+    } else if (body.pool_type === "COMMUNITY") {
+      return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+    }
   }
   const ANTI_CYCLING_MS = 60 * 60 * 1000;
   let antiCyclingUntil: number | null = null;
@@ -195,7 +207,7 @@ export async function handlePostKeys(
   const keyId = `key_${body.provider}_${now.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   const label = body.label || `${body.provider}-key-${now.toString(36)}`;
   const rpmLimit = body.rpm_limit ?? (body.provider === "groq" ? 30 : 15);
-  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 14400 : 1500);
+  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 1000 : 500);
   const priority = body.priority ?? 0;
   const community = body.pool_type === "COMMUNITY";
   const keyPrefix = rawKey.slice(0, 8);
@@ -289,13 +301,16 @@ export async function handlePostKeys(
       id: keyId,
       key_prefix: keyPrefix,
       key_suffix: keySuffix,
-      provider: body.provider,
+      provider: body.provider === "google" ? "gemini" : body.provider,
       label,
       rpm_limit: rpmLimit,
       rpd_limit: rpdLimit,
       priority,
       status: "healthy",
       pool_type: body.pool_type,
+      community_routing_status: community ? "OBSERVATION" : null,
+      observation_until: community ? now + DAY_MS : null,
+      is_owner: true,
       requests_this_min: 0,
       requests_today: 0,
       total_requests: 0,
@@ -360,7 +375,8 @@ async function syncCommunityKeyToCoordinator(
     | undefined;
   if (!coordNs || typeof coordNs.idFromName !== "function") return;
   try {
-    const stub = coordNs.get(coordNs.idFromName(input.provider));
+    const canon = input.provider.toLowerCase() === "gemini" ? "google" : input.provider.toLowerCase();
+    const stub = coordNs.get(coordNs.idFromName(`pool:${canon}`));
     if (typeof stub.upsertKey === "function") {
       await stub.upsertKey({
         keyId: input.keyId,

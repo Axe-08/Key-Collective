@@ -15,7 +15,6 @@ export interface ExtendedProject extends Project {
 }
 
 export interface ExtendedKey extends ProjectKey {
-  fullSecret?: string;
   displayTime?: string;
   displayCreated?: string;
 }
@@ -37,12 +36,11 @@ export interface WorkbenchProps {
   projects?: Project[];
   keys?: ProjectKey[];
   providerKeys?: APIKey[];
-  onSelectTier?: (tier: UserTier) => void;
+  /** Session rights: may this account lend to the community pool (D-21). */
+  communityPool?: boolean;
   onCreateProject?: (project: Partial<Project>) => void;
   onRotateKey?: (keyId: string) => void;
   onRevokeKey?: (keyId: string) => void;
-  onDeleteKey?: (keyId: string) => void;
-  onToggleKeyStatus?: (keyId: string) => void;
   onRefreshProviderKeys?: () => Promise<void> | void;
 }
 
@@ -55,7 +53,7 @@ export const DEFAULT_USER_ACCOUNT: UserAccount = {
   avatarUrl: '',
   isEmailVerified: false,
   githubCreatedAt: '',
-  sybilScore: 0,
+  sybilScore: null,
   registrationIp: '',
   createdAt: '',
   updatedAt: '',

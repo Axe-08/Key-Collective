@@ -22,6 +22,7 @@ import {
 } from "../../src/worker/router/dashboard/keys/ops";
 import { handleAdminRequest } from "../../src/worker/gateway/admin_handler";
 import { deriveTenantKey, encrypt } from "../../src/crypto/encryption/index";
+import { KeyResponseSchema } from "../../src/contracts/api/responses";
 import type { KeyStatus } from "../../src/types/models";
 import type { WorkerEnv } from "../../src/worker/auth/index";
 import type { RouterHandler } from "../../src/worker/router/index";
@@ -246,23 +247,22 @@ describe("Schema Conformance Suite (Section 2.5)", () => {
     });
 
     it("handlePostKeys writes rows to consent_attestations, project_hash_registry, and api_keys", async () => {
-      // Mock Google model query probe so project extraction succeeds
+      // Mock the GCP project probe (Translation 403 API_KEY_SERVICE_BLOCKED) so project extraction succeeds
       fetchMock
-        .get("https://generativelanguage.googleapis.com")
-        .intercept({ path: /^\/v1beta\/models\/invalid-model/ })
-        .reply(400, {
+        .get("https://translation.googleapis.com")
+        .intercept({ path: /^\/language\/translate\/v2/ })
+        .reply(403, {
           error: {
-            code: 400,
-            message: "API key not valid",
-            status: "INVALID_ARGUMENT",
+            code: 403,
+            status: "PERMISSION_DENIED",
             details: [
               {
                 "@type": "type.googleapis.com/google.rpc.ErrorInfo",
-                reason: "API_KEY_INVALID",
+                reason: "API_KEY_SERVICE_BLOCKED",
                 domain: "googleapis.com",
                 metadata: {
                   consumer: "projects/conformance-gcp-project-9876",
-                  service: "generativelanguage.googleapis.com",
+                  service: "translate.googleapis.com",
                 },
               },
             ],
@@ -297,7 +297,8 @@ describe("Schema Conformance Suite (Section 2.5)", () => {
       expect(res.status).toBe(201);
       const resBody = (await res.json()) as { id: string; provider: string; status: string };
       expect(resBody.id).toBeTruthy();
-      expect(resBody.provider).toBe("google");
+      expect(resBody.provider).toBe("gemini");
+      expect(() => KeyResponseSchema.parse(resBody)).not.toThrow();
 
       // Verify api_keys row
       const keyRow = await env.DB.prepare("SELECT * FROM api_keys WHERE id = ?")

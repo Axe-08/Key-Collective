@@ -76,12 +76,13 @@ describe("Notifications & Upstream Quarantine Alerts (WP-4.3 T-4.3.3)", () => {
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         messages: [{ role: "user", content: "Trigger 401" }],
         max_fallbacks: 0,
       }),
     });
     expect(res.status).toBeGreaterThanOrEqual(500);
+    await res.body?.cancel();
 
     // Verify notification was stored in D1
     const notifs = await env.DB.prepare(
@@ -141,12 +142,13 @@ describe("Notifications & Upstream Quarantine Alerts (WP-4.3 T-4.3.3)", () => {
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         messages: [{ role: "user", content: "Trigger 401" }],
         max_fallbacks: 0,
       }),
     });
     expect(res.status).toBeGreaterThanOrEqual(500);
+    await res.body?.cancel();
 
     // Verify notification was stored for the key owner
     const notifs = await env.DB.prepare(

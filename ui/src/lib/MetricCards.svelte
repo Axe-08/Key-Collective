@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { sessionAuthTransport } from "./api/client";
   import type { PoolStats, APIKey } from './types';
   import { type CU, formatCu } from './types';
 
@@ -14,29 +13,21 @@
   } = $props();
 
   let liveStats = $state<PoolStats | null>(null);
-
-  // Session cookie travels by default (same-origin); mutations need the CSRF header (WP-3.4).
-  function getAuthHeaders(): Record<string, string> {
-    return sessionAuthTransport.getHeaders('POST');
-  }
+  let isFetchingStats = $state(false);
 
   async function fetchStats() {
+    isFetchingStats = true;
     try {
-      const res = await fetch('/api/stats', { headers: getAuthHeaders() });
+      const res = await fetch('/api/stats');
       if (res.ok) {
-        const data = await res.json();
-        liveStats = data;
+        liveStats = await res.json();
       }
     } catch (err) {
       console.error('Failed to fetch /api/stats:', err);
+    } finally {
+      isFetchingStats = false;
     }
   }
-
-  $effect(() => {
-    fetchStats();
-    const interval = setInterval(fetchStats, 5000);
-    return () => clearInterval(interval);
-  });
 
   const effectiveStats = $derived(
     liveStats ?? stats ?? {
@@ -79,9 +70,11 @@
 
   // Credit Unit (CU) Accounting & Spend Ring Calculations
   const cuUsed = $derived(
-    cuUsedToday !== undefined && cuUsedToday > 0
-      ? cuUsedToday
-      : (effectiveStats.cu_used_today ?? 0)
+    liveStats?.cu_used_today !== undefined
+      ? liveStats.cu_used_today
+      : (cuUsedToday !== undefined && cuUsedToday > 0
+          ? cuUsedToday
+          : (effectiveStats.cu_used_today ?? 0))
   );
   const cuAllowance = $derived(effectiveStats.cu_allowance_today ?? 0);
   const spendRatio = $derived(
@@ -119,7 +112,19 @@
   <div class="specular-border rounded-xl p-4 bg-surface-container-low/70 backdrop-blur-xl border border-outline-variant/30 relative overflow-hidden group hover:border-outline-variant/60 transition-all">
     <div class="flex items-center justify-between text-label-sm font-label-sm text-on-surface-variant mb-2">
       <span class="tracking-wider uppercase font-medium">TOTAL MANAGED KEYS</span>
-      <span class="material-symbols-outlined text-[16px] text-primary" data-icon="vpn_key">vpn_key</span>
+      <div class="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="refresh-stats-btn"
+          onclick={fetchStats}
+          class="text-outline hover:text-on-surface transition-colors cursor-pointer flex items-center"
+          title="Refresh stats"
+          aria-label="Refresh stats"
+        >
+          <span class="material-symbols-outlined {isFetchingStats ? 'animate-spin' : ''}">refresh</span>
+        </button>
+        <span class="material-symbols-outlined text-[16px] text-primary" data-icon="vpn_key">vpn_key</span>
+      </div>
     </div>
     <div class="flex items-baseline gap-2 mb-3">
       <span class="text-headline-lg font-headline-lg font-semibold text-on-surface font-mono">{totalKeys}</span>

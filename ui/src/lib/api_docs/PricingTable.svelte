@@ -50,6 +50,7 @@
       <thead>
         <tr class="text-outline uppercase font-label-sm text-[11px] border-b border-outline-variant/20">
           <th class="py-2.5 px-3">Model</th>
+          <th class="py-2.5 px-3">Modality / Quotas</th>
           <th class="py-2.5 px-3">Routing Engine</th>
           <th class="py-2.5 px-3">Base CU</th>
           <th class="py-2.5 px-3">Input CU/1k</th>
@@ -73,6 +74,12 @@
               <td class="py-2.5 px-3 font-semibold text-primary flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full {m.bulletClass}"></span>
                 <span>{m.id}</span>
+              </td>
+              <td class="py-2.5 px-3">
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-surface-container-highest text-on-surface-variant uppercase mr-1">{m.modality ?? 'chat'}</span>
+                {#if m.rpm_limit != null || m.rpd_limit != null}
+                  <span class="text-[10px] text-outline">{m.rpm_limit ?? '-'} RPM / {m.rpd_limit ?? '-'} RPD</span>
+                {/if}
               </td>
               <td class="py-2.5 px-3 text-on-surface-variant">{m.routing_engine}</td>
               <td class="py-2.5 px-3 text-secondary font-medium">{m.cu_base} CU</td>

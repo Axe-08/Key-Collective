@@ -10,6 +10,7 @@
     closeModal,
     submitKey,
     subscribeModalState,
+    setModalProvider,
     getModalState,
     ProviderSelector,
     PoolModeSelector,
@@ -94,6 +95,7 @@
   // When provider changes, update default RPM/RPD limits
   function handleProviderSelect(selected: Provider) {
     provider = selected;
+    setModalProvider(selected);
     if (selected === 'gemini') {
       rpmLimit = 15;
       rpdLimit = 1500;
@@ -130,8 +132,8 @@
       return;
     }
 
-    if (provider === 'gemini' && !trimmedKey.startsWith('AIza')) {
-      if (!confirm('Warning: Gemini API keys usually start with "AIza". Are you sure you want to save this key?')) {
+    if (provider === 'gemini' && !trimmedKey.startsWith('AIza') && !trimmedKey.startsWith('AQ.')) {
+      if (!confirm('Warning: Gemini API keys usually start with "AIza" or "AQ.". Are you sure you want to save this key?')) {
         return;
       }
     } else if (provider === 'groq' && !trimmedKey.startsWith('gsk_')) {
@@ -140,9 +142,11 @@
       }
     }
 
+    // QA-11: capture the choice before any await; submitKey notifies listeners mid-submit.
+    const selectedProvider = provider;
     isSubmitting = true;
     try {
-      const keyName = label.trim() || `${provider}-key-${Date.now().toString(36).slice(-4)}`;
+      const keyName = label.trim() || `${selectedProvider}-key-${Date.now().toString(36).slice(-4)}`;
 
       await submitKey({
         name: keyName,
@@ -151,7 +155,7 @@
 
       if (onAddKey) {
         await onAddKey({
-          provider,
+          provider: selectedProvider,
           label: keyName,
           key: trimmedKey,
           rpm_limit: Number(rpmLimit) || 15,
@@ -192,7 +196,7 @@
 {#if visible}
   <!-- Backdrop -->
   <div
-    class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fade-in"
+    class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-start sm:items-center justify-center p-4 overflow-y-auto animate-fade-in"
     role="dialog"
     aria-modal="true"
     tabindex="-1"
@@ -203,9 +207,9 @@
       if (e.key === 'Escape' && !isSubmitting) handleClose();
     }}
   >
-    <div class="w-full max-w-lg rounded-2xl bg-[#0e121a] border border-white/10 shadow-2xl shadow-indigo-950/40 overflow-hidden my-8">
+    <div class="w-full max-w-lg max-h-[calc(100vh-2rem)] flex flex-col rounded-2xl bg-[#0e121a] border border-white/10 shadow-2xl shadow-indigo-950/40 overflow-hidden">
       <!-- Modal Header -->
-      <div class="px-6 py-4 border-b border-white/[0.08] flex items-center justify-between bg-slate-900/50">
+      <div class="shrink-0 px-6 py-4 border-b border-white/[0.08] flex items-center justify-between bg-slate-900/50">
         <div class="flex items-center gap-2.5">
           <div class="w-7 h-7 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
             <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
@@ -231,7 +235,7 @@
       </div>
 
       <!-- Form Content -->
-      <form onsubmit={handleSubmit} class="p-6 space-y-4 text-xs font-mono">
+      <form onsubmit={handleSubmit} class="flex-1 min-h-0 overflow-y-auto p-6 space-y-4 text-xs font-mono">
         {#if errorMessage}
           <div class="p-3 rounded-lg bg-rose-950/60 border border-rose-500/30 text-rose-300 text-xs">
             {errorMessage}
@@ -265,7 +269,7 @@
               API Key Token
             </label>
             <span class="text-[10px] text-slate-500">
-              {provider === 'gemini' ? 'Starts with AIza...' : 'Starts with gsk_...'}
+              {provider === 'gemini' ? 'Starts with AIza... or AQ....' : 'Starts with gsk_...'}
             </span>
           </div>
           <div class="relative">
@@ -274,7 +278,7 @@
               type={showKey ? 'text' : 'password'}
               bind:value={apiKey}
               required
-              placeholder={provider === 'gemini' ? 'AIzaSy...' : 'gsk_...'}
+              placeholder={provider === 'gemini' ? 'AIzaSy... or AQ....' : 'gsk_...'}
               class="w-full pl-3.5 pr-10 py-2 rounded-lg bg-slate-950/80 border border-white/10 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-colors text-xs font-mono"
             />
             <button

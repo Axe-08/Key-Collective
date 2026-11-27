@@ -5,8 +5,18 @@
 
 import type { ExecutionContextLike, TelemetryEmitter } from "../telemetry_emitter";
 import type { AuthMiddleware, WorkerEnv } from "../auth/index";
-import type { RouterHandler, RouterHandlerOptions } from "../router/index";
+import type { RouterHandlerOptions } from "../router/types";
+import type { RouterHandler } from "../router/router_handler";
 import type { EdgeSubdomain, HostRouteDecision } from "../../contracts/v3_5_types";
+
+/**
+ * Generic route dispatcher function signature.
+ */
+export type RouteDispatcherFn = (
+  request: Request,
+  env: WorkerEnv,
+  ctx?: ExecutionContext
+) => Promise<Response>;
 
 /**
  * Health response payload format.
@@ -25,16 +35,18 @@ export const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers":
-    "Content-Type, Authorization, x-tenant-id, x-kc-trace-id, x-trace-id",
+    "Content-Type, Authorization, x-pool-fallback, x-kc-trace-id, x-trace-id",
+  "access-control-expose-headers":
+    "x-kc-cu, x-kc-model-used, x-kc-provider, x-kc-request-id, x-kc-attempts, x-kc-commons-notice",
   "access-control-max-age": "86400",
 };
 
 /**
  * Options for configuring MainWorker.
  */
-export interface WorkerOptions extends RouterHandlerOptions {
-  /** Injected RouterHandler instance */
-  routerHandler?: RouterHandler;
+export interface WorkerOptions<TRouter = RouterHandler> extends RouterHandlerOptions {
+  /** Injected RouteDispatcher instance, function, or RouterHandler */
+  routerHandler?: TRouter;
   /** Injected AuthMiddleware instance */
   authMiddleware?: AuthMiddleware;
   /** Injected TelemetryEmitter instance */

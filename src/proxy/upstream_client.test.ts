@@ -158,14 +158,20 @@ describe("UpstreamClient", () => {
       }
     });
 
-    it("injects Google/Gemini key as x-goog-api-key and Authorization: Bearer", () => {
+    it("injects Google/Gemini key as Authorization: Bearer on OpenAI-compat and x-goog-api-key on native endpoints", () => {
       const gHeaders = rewriteHeaders("google", {}, "AIzaSyTestKey");
-      expect(gHeaders.get("x-goog-api-key")).toBe("AIzaSyTestKey");
       expect(gHeaders.get("authorization")).toBe("Bearer AIzaSyTestKey");
+      expect(gHeaders.has("x-goog-api-key")).toBe(false);
 
       const geminiHeaders = rewriteHeaders("gemini", {}, "AIzaSyTestKey");
-      expect(geminiHeaders.get("x-goog-api-key")).toBe("AIzaSyTestKey");
       expect(geminiHeaders.get("authorization")).toBe("Bearer AIzaSyTestKey");
+      expect(geminiHeaders.has("x-goog-api-key")).toBe(false);
+
+      const aqHeaders = rewriteHeaders("google", {}, "AQ.Ab8RN6TestAuthKey1234567890", {
+        endpoint: ":generateContent",
+      });
+      expect(aqHeaders.get("x-goog-api-key")).toBe("AQ.Ab8RN6TestAuthKey1234567890");
+      expect(aqHeaders.has("authorization")).toBe(false);
     });
 
     it("enforces Content-Type: application/json if missing", () => {
@@ -227,10 +233,10 @@ describe("UpstreamClient", () => {
       const url = buildProviderUrl(
         "google",
         ":generateContent",
-        "gemini-2.0-flash"
+        "gemini-3.5-flash"
       );
       expect(url).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/openai/models/gemini-2.0-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
       );
     });
 
@@ -332,6 +338,13 @@ describe("UpstreamClient", () => {
       expect(keyErr403.message).toBe("Upstream authentication failed");
       expect(keyErr403.message).not.toContain("API key not authorized");
       expect(keyErr403.message).not.toContain("AIzaSy");
+
+      const errAQ = mapUpstreamHttpError(
+        "google",
+        403,
+        "API key not authorized for model: AQ.Ab8RN6SecretAuthKey1234567890"
+      );
+      expect((errAQ as InvalidKeyError).message).not.toContain("AQ.Ab8RN6");
     });
 
     it("maps HTTP 408 and 504 to ProviderTimeoutError", () => {
@@ -340,14 +353,14 @@ describe("UpstreamClient", () => {
         408,
         "Request Timeout: upstream gateway timed out",
         undefined,
-        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
         15_000
       );
       expect(err408).toBeInstanceOf(ProviderTimeoutError);
       const timeoutErr408 = err408 as ProviderTimeoutError;
       expect(timeoutErr408.statusCode).toBe(504);
       expect(timeoutErr408.provider).toBe("groq");
-      expect(timeoutErr408.modelId).toBe("llama-3.3-70b-versatile");
+      expect(timeoutErr408.modelId).toBe("openai/gpt-oss-120b");
       expect(timeoutErr408.timeoutMs).toBe(15_000);
       expect(timeoutErr408.message).toBe("Upstream timeout");
       expect(timeoutErr408.message).not.toContain("Request Timeout");
@@ -357,12 +370,12 @@ describe("UpstreamClient", () => {
         504,
         "Gateway Timeout: backend unresponsive",
         undefined,
-        "gemini-2.0-flash"
+        "gemini-3.5-flash"
       );
       expect(err504).toBeInstanceOf(ProviderTimeoutError);
       const timeoutErr504 = err504 as ProviderTimeoutError;
       expect(timeoutErr504.provider).toBe("google");
-      expect(timeoutErr504.modelId).toBe("gemini-2.0-flash");
+      expect(timeoutErr504.modelId).toBe("gemini-3.5-flash");
       expect(timeoutErr504.message).toBe("Upstream timeout");
       expect(timeoutErr504.message).not.toContain("Gateway Timeout");
     });
@@ -455,7 +468,7 @@ describe("UpstreamClient", () => {
       await expect(
         client.send({
           provider: "groq",
-          body: { model: "llama-3.3-70b-versatile", messages: [] },
+          body: { model: "openai/gpt-oss-120b", messages: [] },
         })
       ).rejects.toThrow(InvalidKeyError);
     });
@@ -484,7 +497,7 @@ describe("UpstreamClient", () => {
 
       const res = await client.send({
         provider: "groq",
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         body: { messages: [] },
       });
 
@@ -564,6 +577,29 @@ describe("UpstreamClient", () => {
       expect(mockKeyPool.recordResult).toHaveBeenCalledWith("key-id-123", true);
     });
 
+    it("does not call keyResolver when raw AQ. key is passed directly in request", async () => {
+      const keyResolver = vi.fn();
+      let capturedGoogleKey = "";
+      const mockFetch: typeof fetch = vi.fn().mockImplementation(async (_url, init) => {
+        const headers = new Headers(init?.headers);
+        capturedGoogleKey = headers.get("authorization") ?? "";
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "ok" }] } }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const client = new UpstreamClient({ keyResolver, fetch: mockFetch });
+      await client.send({
+        provider: "google",
+        apiKey: "AQ.Ab8RN6DirectRawApiKeyProvided1234567890",
+        body: {},
+      });
+
+      expect(keyResolver).not.toHaveBeenCalled();
+      expect(capturedGoogleKey).toBe("Bearer AQ.Ab8RN6DirectRawApiKeyProvided1234567890");
+    });
+
     it("records failure on KeyPool and sanitizes error message when upstream returns error status", async () => {
       const mockKeyPool: KeyPoolContract = {
         getKey: vi.fn().mockResolvedValue("failing-key-id"),
@@ -632,7 +668,7 @@ describe("UpstreamClient", () => {
 
       const res = await client.send({
         provider: "groq",
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         body: {},
       });
 
@@ -694,7 +730,7 @@ describe("UpstreamClient", () => {
 
     it("triggers onUsage and onMetadata callbacks during stream lifecycle", async () => {
       const sseChunks = [
-        'data: {"id":"1","model":"llama-3.3-70b-versatile","choices":[{"delta":{"content":"Hi"}}]}\n\n',
+        'data: {"id":"1","model":"openai/gpt-oss-120b","choices":[{"delta":{"content":"Hi"}}]}\n\n',
         'data: {"id":"2","usage":{"prompt_tokens":12,"completion_tokens":24,"total_tokens":36}}\n\n',
         "data: [DONE]\n\n",
       ];
@@ -768,7 +804,7 @@ describe("UpstreamClient", () => {
 
       const res = await client.send({
         provider: "groq",
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         apiKey: "sk-test",
         keyId: "streaming-key-id",
         stream: true,
@@ -807,7 +843,7 @@ describe("UpstreamClient", () => {
       const mockFetch: typeof fetch = vi.fn().mockImplementation(async (url, init) => {
         expect(url).toBe("https://api.groq.com/openai/v1/chat/completions");
         const body = JSON.parse(init?.body as string);
-        expect(body.model).toBe("llama-3.3-70b-versatile");
+        expect(body.model).toBe("openai/gpt-oss-120b");
         expect(body.temperature).toBe(0.7);
         expect(body.stream).toBe(false);
 
@@ -837,14 +873,14 @@ describe("UpstreamClient", () => {
 
       const chatRes = await client.chat({
         provider: "groq",
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         messages: [{ role: "user", content: "Hello!" }],
         temperature: 0.7,
         apiKey: "sk-test",
       });
 
       expect(chatRes.content).toBe("Chat response here");
-      expect(chatRes.model).toBe("llama-3.3-70b-versatile");
+      expect(chatRes.model).toBe("openai/gpt-oss-120b");
       expect(chatRes.provider).toBe("groq");
       expect(chatRes.usage?.totalTokens).toBe(40);
       expect(chatRes.costCu).toBe(400_000n);
@@ -856,7 +892,7 @@ describe("UpstreamClient", () => {
           "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
         );
         const body = JSON.parse(init?.body as string);
-        expect(body.model).toBe("gemini-2.0-flash");
+        expect(body.model).toBe("gemini-3.5-flash");
 
         return new Response(
           JSON.stringify({
@@ -875,7 +911,7 @@ describe("UpstreamClient", () => {
 
       const chatRes = await client.chat({
         provider: "google",
-        model: "gemini-2.0-flash",
+        model: "gemini-3.5-flash",
         messages: [{ role: "user", content: "Hello Gemini!" }],
         apiKey: "AIzaSyTestKey",
       });
@@ -900,7 +936,7 @@ describe("UpstreamClient", () => {
       const client = new UpstreamClient({ fetch: mockFetch });
       const chatRes = await client.chat({
         provider: "groq",
-        model: "llama-3.3-70b-versatile",
+        model: "openai/gpt-oss-120b",
         messages: [],
         stream: true,
         apiKey: "sk-test",

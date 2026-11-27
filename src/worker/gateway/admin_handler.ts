@@ -5,42 +5,43 @@
 
 import type { ExecutionContextLike } from "../telemetry_emitter";
 import type { WorkerEnv } from "../auth/index";
-import type { RouterHandler } from "../router/index";
-import type { WorkerOptions } from "./types";
+import type { RouteDispatcherFn, WorkerOptions } from "./types";
 import { applyCors } from "./subdomain";
 import { TOKENS_PER_REQUEST_ESTIMATE } from "../../constants/keys";
 import { normaliseKeyStatus, normalisePoolType } from "../../contracts/keys";
 import { toEpochMs } from "../../utils/time";
 import { clearMaintenanceCache } from "./control";
 import { getWouldDenyStats } from "../../pool/enforcement";
+import { ADMIN_SESSION_COOKIE, lookupSession, readCookie } from "../../auth/session/store";
+import { ClusterRepository } from "../../storage/repositories/clusters";
+import { Logger } from "../../utils/logger";
 
 interface AdminActor {
   adminUserId: string | null;
   adminEmail: string;
 }
 
+/**
+ * Resolves the acting admin from the kc_admin_session cookie. Sessions store only the
+ * SHA-256 of the token (id_hash), so the lookup goes through lookupSession (QA-15).
+ * Break-glass requests carry no session and keep the generic actor.
+ */
 async function getAdminActor(request: Request, db?: D1Database): Promise<AdminActor> {
   let adminEmail = "admin@keycollective.ai";
   let adminUserId: string | null = null;
-  const cookieHeader = request.headers.get("cookie") || "";
-  const match = cookieHeader.match(/(?:^|;\s*)kc_admin_session=([^;]+)/);
-  if (match && match[1] && db && typeof db.prepare === "function") {
+  const token = readCookie(request, ADMIN_SESSION_COOKIE);
+  if (token && db && typeof db.prepare === "function") {
     try {
-      const row = await db
-        .prepare(
-          `SELECT s.user_id, u.email
-             FROM sessions s
-             LEFT JOIN users u ON u.id = s.user_id
-            WHERE s.token = ? AND s.kind = 'admin' AND s.revoked_at IS NULL AND s.expires_at > datetime('now')`
-        )
-        .bind(match[1])
-        .first<{ user_id: string; email: string | null }>();
-      if (row) {
-        adminUserId = row.user_id;
-        if (row.email) adminEmail = row.email;
+      const session = await lookupSession(db, token);
+      if (session && session.kind === "admin") {
+        adminUserId = session.userId;
+        if (session.email) adminEmail = session.email;
       }
-    } catch {
-      // ignore
+    } catch (err: unknown) {
+      new Logger({ traceId: crypto.randomUUID(), tenantId: "admin" }).error(
+        "Failed to resolve admin actor from session",
+        { error: err instanceof Error ? err.message : String(err) }
+      );
     }
   }
   return { adminUserId, adminEmail };
@@ -84,7 +85,7 @@ async function logAdminAudit(
 export async function handleAdminRequest(
   request: Request,
   env: WorkerEnv,
-  routerHandler: RouterHandler,
+  routerHandler: RouteDispatcherFn | { handle: RouteDispatcherFn },
   options: WorkerOptions = {},
   ctx?: ExecutionContextLike
 ): Promise<Response> {
@@ -228,36 +229,112 @@ export async function handleAdminRequest(
       body = (await request.json()) as { pool_type?: 'COMMUNITY' | 'PRIVATE' };
     } catch { /* ignore */ }
 
-    const targetPool = body.pool_type === 'PRIVATE' ? 'PRIVATE' : 'COMMUNITY';
     const db = (env.DB || env.D1_DB) as D1Database | undefined;
-    if (db && typeof db.prepare === "function") {
-      await db
-        .prepare("UPDATE api_keys SET pool_type = ? WHERE id = ?")
-        .bind(targetPool, targetKeyId)
-        .run();
-
-      try {
-        const auditId = crypto.randomUUID();
-        await db
-          .prepare(
-            "INSERT INTO admin_audit_logs (id, admin_email, action, target, details_json, ip_address) VALUES (?, ?, ?, ?, ?, ?)"
-          )
-          .bind(
-            auditId,
-            "admin@keycollective.ai",
-            "KEY_POOL_MODE_SWITCH",
-            targetKeyId,
-            JSON.stringify({ pool_type: targetPool }),
-            request.headers.get("cf-connecting-ip") || "127.0.0.1"
-          )
-          .run();
-      } catch { /* ignore */ }
+    if (!db || typeof db.prepare !== "function") {
+      const unavailable = Response.json(
+        { error: "database_unavailable", message: "Database unavailable" },
+        { status: 503 }
+      );
+      return options.cors !== false ? applyCors(unavailable) : unavailable;
     }
+
+    const existing = await db
+      .prepare("SELECT id, tenant_id, pool_type, provider FROM api_keys WHERE id = ?")
+      .bind(targetKeyId)
+      .first<{ id: string; tenant_id: string; pool_type: string; provider: string }>();
+
+    if (!existing) {
+      const notFoundRes = Response.json(
+        { error: "key_not_found", message: "Key not found" },
+        { status: 404 }
+      );
+      return options.cors !== false ? applyCors(notFoundRes) : notFoundRes;
+    }
+
+    // INVARIANT: Admins can never convert a tenant's PRIVATE key to COMMUNITY
+    if (existing.pool_type === "PRIVATE" && body.pool_type === "COMMUNITY") {
+      const forbiddenRes = Response.json(
+        {
+          error: {
+            code: "FORBIDDEN_POOL_CONVERSION",
+            message:
+              "Admins cannot convert private tenant keys to community keys. Only the key owner may consent to pool contribution.",
+          },
+        },
+        { status: 403 }
+      );
+      return options.cors !== false ? applyCors(forbiddenRes) : forbiddenRes;
+    }
+
+    // If already in target pool, no-op
+    if (existing.pool_type === body.pool_type) {
+      const res = Response.json({
+        success: true,
+        key_id: targetKeyId,
+        pool_type: existing.pool_type,
+      });
+      return options.cors !== false ? applyCors(res) : res;
+    }
+
+    // Administrative Ejection: COMMUNITY -> PRIVATE
+    const now = Date.now();
+    await db
+      .prepare(
+        "UPDATE api_keys SET pool_type = 'PRIVATE', community_routing_status = NULL, observation_until = NULL, status_changed_at = ? WHERE id = ?"
+      )
+      .bind(now, targetKeyId)
+      .run();
+
+    // Notify Coordinator Shard to immediately purge key from routing rotation
+    try {
+      const coordNs = env.POOL_COORDINATOR as unknown as {
+        idFromName?: (name: string) => { toString: () => string };
+        get?: (id: unknown) => { removeKey?: (keyId: string) => Promise<unknown> };
+      };
+      const canonProvider =
+        existing.provider === "google" || existing.provider === "gemini" ? "google" : existing.provider;
+      if (coordNs && typeof coordNs.idFromName === "function" && typeof coordNs.get === "function") {
+        const stub = coordNs.get(coordNs.idFromName(`pool:${canonProvider}`));
+        if (typeof stub.removeKey === "function") {
+          await stub.removeKey(targetKeyId);
+        }
+      }
+    } catch {
+      /* coordinator best-effort */
+    }
+
+    // Reconcile Owner's KeyPoolDO
+    try {
+      const keyPoolNs = env.KEY_POOL as unknown as {
+        idFromName?: (name: string) => { toString: () => string };
+        get?: (id: unknown) => { reconcile?: (tenantId: string) => Promise<unknown> };
+      };
+      if (keyPoolNs && typeof keyPoolNs.idFromName === "function" && typeof keyPoolNs.get === "function") {
+        const stub = keyPoolNs.get(keyPoolNs.idFromName(existing.tenant_id));
+        if (typeof stub.reconcile === "function") {
+          await stub.reconcile(existing.tenant_id);
+        }
+      }
+    } catch {
+      /* keypool best-effort */
+    }
+
+    // Audit Log
+    const actor = await getAdminActor(request, db);
+    const clientIp = request.headers.get("cf-connecting-ip") || "127.0.0.1";
+    await logAdminAudit(
+      db,
+      actor,
+      "KEY_EJECT_COMMUNITY_TO_PRIVATE",
+      targetKeyId,
+      { previous_pool: "COMMUNITY", new_pool: "PRIVATE", reason: "Administrative ejection" },
+      clientIp
+    );
 
     const res = Response.json({
       success: true,
       key_id: targetKeyId,
-      pool_type: targetPool,
+      pool_type: "PRIVATE",
     });
     return options.cors !== false ? applyCors(res) : res;
   }
@@ -381,7 +458,15 @@ export async function handleAdminRequest(
     const hoursParam = parseInt(url.searchParams.get("hours") || "24", 10);
     const hours = isNaN(hoursParam) || hoursParam <= 0 ? 24 : hoursParam;
 
-    const stats = getWouldDenyStats(hours);
+    const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    if (!db || typeof db.prepare !== "function") {
+      const unavailable = Response.json(
+        { error: "database_unavailable", message: "Would-deny stats need the D1 binding" },
+        { status: 503 }
+      );
+      return options.cors !== false ? applyCors(unavailable) : unavailable;
+    }
+    const stats = await getWouldDenyStats(db, hours);
 
     const res = Response.json({
       status: "success",
@@ -406,8 +491,6 @@ export async function handleAdminRequest(
       state?: "TRIPPED" | "NORMAL" | "CLOSED";
       reason?: string;
       until?: number;
-      adminEmail?: string;
-      adminUserId?: string;
     } = {};
     try {
       body = (await request.json()) as typeof body;
@@ -423,9 +506,8 @@ export async function handleAdminRequest(
     const until = body.until;
 
     const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    // The actor comes from the admin session only; body fields cannot rename it.
     const actor = await getAdminActor(request, db);
-    if (body.adminEmail) actor.adminEmail = body.adminEmail;
-    if (body.adminUserId) actor.adminUserId = body.adminUserId;
 
     const coordNs = env.POOL_COORDINATOR as DurableObjectNamespace | undefined;
     const targetProviders =
@@ -503,7 +585,7 @@ export async function handleAdminRequest(
 
   // 2.9 Admin Global Kill Switch (POST /api/admin/kill-switch)
   if (method === "POST" && pathname === "/api/admin/kill-switch") {
-    let body: { active?: boolean; reason?: string; adminEmail?: string; adminUserId?: string } = {};
+    let body: { active?: boolean; reason?: string } = {};
     try {
       body = (await request.json()) as typeof body;
     } catch {
@@ -515,9 +597,8 @@ export async function handleAdminRequest(
       body.reason || (active ? "Admin global kill switch" : "Kill switch disarmed");
 
     const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    // The actor comes from the admin session only; body fields cannot rename it.
     const actor = await getAdminActor(request, db);
-    if (body.adminEmail) actor.adminEmail = body.adminEmail;
-    if (body.adminUserId) actor.adminUserId = body.adminUserId;
 
     let storedState: { reason?: string; since?: number } | null = null;
     const coordNs = env.POOL_COORDINATOR as DurableObjectNamespace | undefined;
@@ -695,6 +776,7 @@ export async function handleAdminRequest(
     }
 
     const coordKeyCounters = new Map<string, { dispatchedToday: number; dispatchedCommunal: number }>();
+    const degraded: string[] = [];
     const coordinatorNs = env.POOL_COORDINATOR as
       | {
           idFromName?: (n: string) => unknown;
@@ -722,7 +804,12 @@ export async function handleAdminRequest(
             }
           }
         } catch (err) {
-          void err;
+          // Degraded: dispatch counters for this shard read as 0; the body says so.
+          degraded.push(`coordinator:${shard}`);
+          new Logger({ traceId: "admin-surveillance", tenantId: "admin" }).warn("key_counters_read_failed", {
+            shard,
+            error: err,
+          });
         }
       }
     }
@@ -809,24 +896,26 @@ export async function handleAdminRequest(
         created_at: toEpochMs(user?.created_at) ?? new Date().toISOString(),
         keys: tenantKeys.map((k) => {
           const kc = coordKeyCounters.get(k.id);
+          const poolType = k.pool_type ? normalisePoolType(k.pool_type) : 'COMMUNITY';
+          const commRouting = poolType === 'COMMUNITY' ? (k.community_routing_status || 'OBSERVATION') : null;
           return {
-            id: k.id,
-            tenant_id: k.tenant_id,
-            label: k.label,
-            provider: k.provider === 'google' ? 'gemini' : k.provider,
-            key_prefix: k.key_prefix,
-            key_suffix: k.key_suffix,
-            rpm_limit: k.rpm_limit,
-            rpd_limit: k.rpd_limit,
-            priority: k.priority,
-            status: normaliseKeyStatus(k.status, k.community_routing_status).toLowerCase(),
-            pool_type: k.pool_type ? normalisePoolType(k.pool_type) : 'COMMUNITY',
-            community_routing_status: k.community_routing_status || 'OBSERVATION',
-            observation_until: toEpochMs(k.observation_until),
-            dispatches_today: kc?.dispatchedToday ?? 0,
-            dispatches_communal: kc?.dispatchedCommunal ?? 0,
-            created_at: toEpochMs(k.created_at) ?? k.created_at,
-          };
+              id: k.id,
+              tenant_id: k.tenant_id,
+              label: k.label,
+              provider: k.provider === 'google' ? 'gemini' : k.provider,
+              key_prefix: k.key_prefix,
+              key_suffix: k.key_suffix,
+              rpm_limit: k.rpm_limit,
+              rpd_limit: k.rpd_limit,
+              priority: k.priority,
+              status: normaliseKeyStatus(k.status, k.community_routing_status).toLowerCase(),
+              pool_type: poolType,
+              community_routing_status: commRouting,
+              observation_until: poolType === 'COMMUNITY' ? toEpochMs(k.observation_until) : null,
+              dispatches_today: kc?.dispatchedToday ?? 0,
+              dispatches_communal: kc?.dispatchedCommunal ?? 0,
+              created_at: toEpochMs(k.created_at) ?? k.created_at,
+            };
         }),
       };
     });
@@ -869,7 +958,7 @@ export async function handleAdminRequest(
         currentRpm: 0,
       };
       const name = prov === 'gemini' ? 'Google Gemini Flash' : prov === 'groq' ? 'Groq LLaMA 3.3' : prov === 'cerebras' ? 'Cerebras Inference' : 'DeepSeek Reasoner';
-      const model = prov === 'gemini' ? 'gemini-1.5-flash-latest' : prov === 'groq' ? 'llama-3.3-70b-versatile' : prov === 'cerebras' ? 'llama3.1-8b' : 'deepseek-reasoner';
+      const model = prov === 'gemini' ? 'gemini-3.5-flash-lite' : prov === 'groq' ? 'openai/gpt-oss-120b' : prov === 'cerebras' ? 'llama3.1-8b' : 'deepseek-reasoner';
       const currentRpm = providerRpmMap.get(prov) ?? stat.currentRpm;
       return {
         provider: prov,
@@ -909,8 +998,12 @@ export async function handleAdminRequest(
       activeCommunityKeys: keysList.filter(
         (k) => normalisePoolType(k.pool_type) === 'COMMUNITY' && k.community_routing_status === 'ACTIVE'
       ).length,
-      observationKeys: keysList.filter((k) => k.community_routing_status === 'OBSERVATION').length,
-      quarantinedKeys: keysList.filter((k) => k.community_routing_status === 'QUARANTINED').length,
+      observationKeys: keysList.filter(
+        (k) => normalisePoolType(k.pool_type) === 'COMMUNITY' && k.community_routing_status === 'OBSERVATION'
+      ).length,
+      quarantinedKeys: keysList.filter(
+        (k) => normalisePoolType(k.pool_type) === 'COMMUNITY' && k.community_routing_status === 'QUARANTINED'
+      ).length,
       privateKeys: keysList.filter((k) => normalisePoolType(k.pool_type) === 'PRIVATE').length,
       totalDebtCu: Array.from(debtMap.values()).reduce((sum, d) => sum + d, 0),
       clusterRpmCurrent: totalClusterRpm,
@@ -927,6 +1020,7 @@ export async function handleAdminRequest(
       status: "success",
       tenants: aggregatedTenants,
       pool: poolSummary,
+      ...(degraded.length > 0 ? { degraded } : {}),
       timestamp: new Date().toISOString(),
     });
     return options.cors !== false ? applyCors(res) : res;
@@ -1095,13 +1189,38 @@ export async function handleAdminRequest(
     return options.cors !== false ? applyCors(res) : res;
   }
 
+  // 7. ADR-006 Co-Tripping Quota Clusters (GET /api/admin/clusters)
+  if (method === "GET" && pathname === "/api/admin/clusters") {
+    const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    const clusters =
+      db && typeof db.prepare === "function"
+        ? await new ClusterRepository(db).listClusters()
+        : [];
+    const res = Response.json({ clusters });
+    return options.cors !== false ? applyCors(res) : res;
+  }
+
+  // 7. ADR-006 Quota Clusters (GET /api/admin/clusters)
+  if (method === "GET" && pathname === "/api/admin/clusters") {
+    const db = (env.DB || env.D1_DB) as D1Database | undefined;
+    const clusters =
+      db && typeof db.prepare === "function"
+        ? await new ClusterRepository(db).listClusters().catch(() => [])
+        : [];
+    const res = Response.json({ clusters });
+    return options.cors !== false ? applyCors(res) : res;
+  }
+
   // 4. Other API and proxy endpoints (e.g. /api/keys, /api/stats, /v1/chat/completions, /v1/models)
   if (
     (pathname.startsWith("/api/") && !pathname.startsWith("/api/admin/")) ||
     pathname.startsWith("/v1/") ||
     pathname === "/openapi.json"
   ) {
-    return routerHandler.handle(request, env, ctx);
+    if (typeof routerHandler === "function") {
+      return routerHandler(request, env, ctx as ExecutionContext);
+    }
+    return routerHandler.handle(request, env, ctx as ExecutionContext);
   }
 
   // 5. Static Admin Assets & SPA Serving (when ASSETS binding is present)

@@ -29,7 +29,7 @@
 </script>
 
 <script lang="ts">
-  import LinkGithubButton from './lib/LinkGithubButton.svelte';
+  import LinkGithubModal from './lib/LinkGithubModal.svelte';
   import { onMount } from 'svelte';
   import type { APIKey, RequestLog, PoolStats, CreateKeyPayload, ToastMessage, CU } from './lib/types';
   import type { UserAccount, Project, ProjectKey, UserTier } from '../../src/contracts/v3_types';
@@ -42,6 +42,7 @@
   import AnalyticsView from './lib/AnalyticsView.svelte';
   import ReportPage from './lib/ReportPage.svelte';
   import NotificationToasts from './lib/NotificationToasts.svelte';
+  import { notificationsFeed } from './lib/notifications_feed';
   import AddKeyModal from './lib/AddKeyModal.svelte';
   import Workbench from './lib/Workbench.svelte';
   import ApiDocs from './lib/ApiDocs.svelte';
@@ -50,9 +51,11 @@
   import OAuthModal from './lib/OAuthModal.svelte';
   import ClaimLegacyCard from './lib/ClaimLegacyCard.svelte';
   import { fetchSession, logout, purgeLegacyStorage } from './lib/auth/session';
+  import { isAdminHost } from './lib/admin_host';
   import Toast from './lib/Toast.svelte';
   import PoolCommonsTab from './lib/PoolCommonsTab.svelte';
   import ReportKeyModal from './lib/ReportKeyModal.svelte';
+  import { invalidateCache } from './lib/cache/browser_cache';
 
   // Navigation state (PRD Section 4 top-level tabs)
   let activeTab = $state<'dashboard' | 'keys' | 'pool' | 'analytics' | 'workbench' | 'docs' | 'playground' | 'admin' | 'commons' | 'report'>('dashboard');
@@ -90,7 +93,7 @@
     avatarUrl: '',
     isEmailVerified: false,
     githubCreatedAt: '',
-    sybilScore: 0,
+    sybilScore: null,
     registrationIp: '',
     createdAt: '',
     updatedAt: '',
@@ -103,6 +106,7 @@
   let isAddModalOpen = $state(false);
   let isReportModalOpen = $state(false);
   let isOAuthModalOpen = $state(false);
+  let isLinkGithubModalOpen = $state(false);
   let sessionRights = $state({ privatePool: false, communityPool: false });
   let sessionNotices = $state<string[]>([]);
   let claimableLegacy = $state<string[]>([]);
@@ -125,31 +129,37 @@
     toasts = toasts.filter((t) => t.id !== id);
   }
 
-  async function loadData() {
-    try {
-      isRefreshing = true;
-      const [fetchedKeys, fetchedLogs] = await Promise.all([
-        api.getKeys(),
-        api.getLogs(),
-      ]);
+  let lastLoadedAt = $state(Date.now());
 
-      keys = fetchedKeys;
-      logs = fetchedLogs;
-      stats = await api.getStats();
+  async function loadData() {
+    // Each source loads on its own: a failing /api/logs or /api/stats must not hide the key list.
+    isRefreshing = true;
+    const [keysRes, logsRes, statsRes] = await Promise.allSettled([
+      api.getKeys(),
+      api.getLogs(),
+      api.getStats(),
+    ]);
+    if (keysRes.status === 'fulfilled') keys = keysRes.value;
+    else console.error('Failed to load provider keys', keysRes.reason);
+    if (logsRes.status === 'fulfilled') logs = logsRes.value;
+    else console.error('Failed to load logs', logsRes.reason);
+    if (statsRes.status === 'fulfilled') {
+      stats = statsRes.value;
       statsLoading = false;
       cuUsedToday = stats.cu_used_today ?? 0;
-    } catch (err: any) {
-      console.error('Failed to load dashboard data', err);
-    } finally {
-      isRefreshing = false;
+    } else {
+      console.error('Failed to load stats', statsRes.reason);
     }
+    lastLoadedAt = Date.now();
+    isRefreshing = false;
   }
 
   async function handleAddKey(payload: CreateKeyPayload) {
     try {
       const created = await api.createKey(payload);
       keys = [created, ...keys];
-      stats = await api.getStats();
+      invalidateCache();
+      await loadData();
       addToast('success', `API Key "${created.label}" added to pool with ${created.rpm_limit} RPM / ${created.rpd_limit} RPD.`);
     } catch (err: any) {
       addToast('error', `Failed to add key: ${err?.message || 'Unknown error'}`);
@@ -168,8 +178,27 @@
       addToast('error', result.errorMessage);
       return;
     }
-    stats = await api.getStats();
+    invalidateCache();
+    await loadData();
     addToast('info', `Key "${keyToDelete?.label || id}" was deleted from the pool.`);
+  }
+
+  async function handleRotateKey(id: string, newKey?: string) {
+    try {
+      let res;
+      if (newKey) {
+        res = await api.rotateProviderKey(id, newKey);
+      } else {
+        res = await api.rotateToken(id);
+      }
+      invalidateCache();
+      await loadData();
+      addToast('success', 'Key rotated successfully.');
+      return res;
+    } catch (err: any) {
+      addToast('error', `Failed to rotate key: ${err?.message || 'Unknown error'}`);
+      throw err;
+    }
   }
 
   async function handleTestKey(id: string) {
@@ -181,6 +210,7 @@
       } else {
         addToast('warning', `Test Alert: ${res.message}`);
       }
+      invalidateCache();
       await loadData();
     } catch (err: any) {
       addToast('error', `Key test failed: ${err?.message || 'Upstream error'}`);
@@ -190,15 +220,6 @@
   function handleToggleAutoRefresh() {
     autoRefresh = !autoRefresh;
     addToast('info', autoRefresh ? 'Auto-refresh enabled (3s polling)' : 'Auto-refresh paused');
-  }
-
-  function handleSelectTier(tier: UserTier) {
-    userAccount = {
-      ...userAccount,
-      tier,
-      updatedAt: new Date().toISOString(),
-    };
-    addToast('success', `Authorization Tier updated to: ${tier.toUpperCase()}`);
   }
 
   // Identity comes only from GET /api/session (WP-3.4); nothing is kept in localStorage.
@@ -215,8 +236,14 @@
           id: u.id,
           tier: (u.tier as UserTier) || userAccount.tier,
           primaryEmail: u.email || '',
-          githubUsername: u.email?.split('@')[0] || u.id,
-          sybilScore: u.sybil_score ?? 0,
+          // QA-03: identity comes from user_identities; never derive a GitHub handle from the email.
+          githubId: u.github_id ? Number(u.github_id) : 0,
+          githubUsername: u.github_username ?? '',
+          githubCreatedAt: u.github_profile?.created_at ?? '',
+          githubPublicRepos: u.github_profile?.public_repos,
+          githubContributions: u.github_profile?.contributions,
+          authProvider: u.providers?.includes('github') ? 'github' : u.providers?.includes('google') ? 'google' : undefined,
+          sybilScore: u.sybil_score ?? null,
           updatedAt: new Date().toISOString(),
         };
       }
@@ -244,7 +271,7 @@
       avatarUrl: '',
       isEmailVerified: false,
       githubCreatedAt: '',
-      sybilScore: 0,
+      sybilScore: null,
       registrationIp: '',
       createdAt: '',
       updatedAt: '',
@@ -260,6 +287,9 @@
       document.addEventListener('logout', handleLogout);
     }
   });
+
+  // The single /api/notifications poller; the bell and the toasts read the same feed (QA-06).
+  onMount(() => notificationsFeed.start());
 
   function handleCopyEndpoint() {
     navigator.clipboard.writeText(proxyEndpoint);
@@ -280,13 +310,13 @@
       const urlParams = new URLSearchParams(window.location.search);
       if (window.location.pathname === '/report' || urlParams.get('tab') === 'report') {
         activeTab = 'report';
-      } else if (urlParams.get('tab') === 'admin' || window.location.hostname.startsWith('admin.')) {
+      } else if (urlParams.get('tab') === 'admin' || isAdminHost(window.location.hostname)) {
         userAccount = {
           ...userAccount,
           id: userAccount.id || 'admin',
           githubUsername: userAccount.githubUsername || 'admin',
           tier: 'admin',
-          primaryEmail: userAccount.primaryEmail || 'admin@keycollective.io',
+          primaryEmail: userAccount.primaryEmail,
         };
         activeTab = 'admin';
       } else if (urlParams.get('tab')) {
@@ -295,33 +325,18 @@
 
       void refreshSession();
     }
+  });
 
-    let pollIntervalId: ReturnType<typeof setInterval>;
-    
-    function updatePollInterval() {
-      if (pollIntervalId) clearInterval(pollIntervalId);
-      let freqStr = localStorage.getItem('telemetryPollFreq') || '3s';
-      let freqMs = parseInt(freqStr.replace('s', '')) * 1000;
-      if (isNaN(freqMs)) freqMs = 3000;
-
-      pollIntervalId = setInterval(() => {
-        if (autoRefresh && (activeTab === 'dashboard' || activeTab === 'pool')) {
-          loadData();
+  onMount(() => {
+    if (typeof window !== 'undefined') {
+      const onFocus = () => {
+        if (Date.now() - lastLoadedAt > 300_000) {
+          void loadData();
         }
-      }, freqMs);
+      };
+      window.addEventListener('focus', onFocus);
+      return () => window.removeEventListener('focus', onFocus);
     }
-
-    updatePollInterval();
-
-    const handleStorage = () => updatePollInterval();
-    window.addEventListener('settings-updated', handleStorage);
-    window.addEventListener('storage', handleStorage);
-
-    return () => {
-      clearInterval(pollIntervalId);
-      window.removeEventListener('settings-updated', handleStorage);
-      window.removeEventListener('storage', handleStorage);
-    };
   });
 </script>
 
@@ -347,17 +362,6 @@
     {proxyEndpoint}
   />
 
-  {#if claimableLegacy.length > 0}
-    <ClaimLegacyCard accounts={claimableLegacy} onClaimed={() => void refreshSession()} />
-  {/if}
-
-  {#each sessionNotices as notice}
-    <div data-testid="session-notice" class="mx-4 mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-amber-200 flex items-center justify-between gap-3">
-      <span>{notice}</span>
-      <LinkGithubButton />
-    </div>
-  {/each}
-
   <!-- Shared Component: SideNavBar (Fixed top 14, left 0, bottom 0, w-64, z-40) -->
   <SideNavBar
     {activeTab}
@@ -372,6 +376,31 @@
 
   <!-- Main Canvas Container with Left Sidebar Offset -->
   <main class="md:ml-64 pt-16 min-h-screen px-4 md:px-8 pb-24 relative z-10">
+    {#if claimableLegacy.length > 0}
+      <div class="mb-4">
+        <ClaimLegacyCard accounts={claimableLegacy} onClaimed={() => void refreshSession()} />
+      </div>
+    {/if}
+
+    {#each sessionNotices as notice}
+      <div
+        data-testid="session-notice"
+        class="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm"
+      >
+        <div class="flex items-center gap-2.5">
+          <span class="material-symbols-outlined text-amber-400 text-lg">info</span>
+          <span>{notice}</span>
+        </div>
+        <button
+          type="button"
+          data-testid="link-github-notice-btn"
+          onclick={() => (isLinkGithubModalOpen = true)}
+          class="shrink-0 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 px-3.5 py-1.5 text-xs font-semibold text-amber-100 transition-colors cursor-pointer"
+        >
+          Link GitHub
+        </button>
+      </div>
+    {/each}
     <!-- TAB 1: Dashboard (Standing Card, Activity, Quick Credentials & Workbench) -->
     {#if activeTab === 'dashboard' || activeTab === 'workbench'}
       <DashboardView
@@ -382,10 +411,14 @@
         {isEndpointCopied}
         onCopyEndpoint={handleCopyEndpoint}
         onOpenAddModal={() => (isAddModalOpen = true)}
-        onRefresh={loadData}
+        onRefresh={async () => {
+          invalidateCache();
+          await loadData();
+        }}
         {userAccount}
         {projects}
         {projectKeys}
+        communityPool={sessionRights.communityPool}
       />
     {/if}
 
@@ -434,7 +467,13 @@
 
     <!-- Developers: Sandbox Playground -->
     {#if activeTab === 'playground'}
-      <Playground {proxyEndpoint} onRefreshMetrics={loadData} />
+      <Playground
+        {proxyEndpoint}
+        onRefreshMetrics={async () => {
+          invalidateCache();
+          await loadData();
+        }}
+      />
     {/if}
 
     <!-- Admin Surveillance Panel (admin.*) -->
@@ -451,12 +490,56 @@
     {/if}
   </main>
 
+  <!-- Mobile Bottom Navigation Bar (< 768px) -->
+  <nav
+    class="fixed bottom-0 left-0 right-0 z-40 bg-surface-container-low/95 backdrop-blur-lg border-t border-outline-variant/30 flex md:hidden items-center justify-around py-2 px-3 shadow-lg"
+    aria-label="Mobile Navigation"
+    data-testid="mobile-bottom-nav"
+  >
+    <button
+      type="button"
+      data-testid="mobile-nav-dashboard"
+      onclick={() => (activeTab = 'dashboard')}
+      class="flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer {activeTab === 'dashboard' || activeTab === 'workbench' ? 'text-primary' : 'text-outline hover:text-on-surface'}"
+    >
+      <span class="material-symbols-outlined text-[20px]">dashboard</span>
+      <span>Dashboard</span>
+    </button>
+    <button
+      type="button"
+      data-testid="mobile-nav-keys"
+      onclick={() => (activeTab = 'keys')}
+      class="flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer {activeTab === 'keys' ? 'text-primary' : 'text-outline hover:text-on-surface'}"
+    >
+      <span class="material-symbols-outlined text-[20px]">vpn_key</span>
+      <span>Keys</span>
+    </button>
+    <button
+      type="button"
+      data-testid="mobile-nav-pool"
+      onclick={() => (activeTab = 'pool')}
+      class="flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer {activeTab === 'pool' || activeTab === 'commons' ? 'text-primary' : 'text-outline hover:text-on-surface'}"
+    >
+      <span class="material-symbols-outlined text-[20px]">groups</span>
+      <span>Pool</span>
+    </button>
+    <button
+      type="button"
+      data-testid="mobile-nav-analytics"
+      onclick={() => (activeTab = 'analytics')}
+      class="flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer {activeTab === 'analytics' ? 'text-primary' : 'text-outline hover:text-on-surface'}"
+    >
+      <span class="material-symbols-outlined text-[20px]">insights</span>
+      <span>Analytics</span>
+    </button>
+  </nav>
+
   <!-- Add Key Modal -->
   <AddKeyModal
     isOpen={isAddModalOpen}
     onClose={() => (isAddModalOpen = false)}
     onAddKey={handleAddKey}
-    isGitHubAuth={Boolean(userAccount?.githubId && userAccount.githubId > 0)}
+    isGitHubAuth={sessionRights.communityPool}
   />
 
   <ReportKeyModal
@@ -470,6 +553,12 @@
     isOpen={isOAuthModalOpen}
     onClose={() => (isOAuthModalOpen = false)}
     onSignedIn={() => void refreshSession()}
+  />
+
+  <!-- Link GitHub Modal (from session notice banner) -->
+  <LinkGithubModal
+    isOpen={isLinkGithubModalOpen}
+    onClose={() => (isLinkGithubModalOpen = false)}
   />
 
   <!-- 30s Polling Notification Toasts (T-6.4.8) -->

@@ -3,14 +3,14 @@
  * Capability auditing against model definitions.
  */
 
-import { ModelDef } from "../../types/models";
-import { CapabilityRequirements, CapabilityCheckResult } from "./types";
+import { cuWeight } from "../registry/helpers";
+import { CapabilityRequirements, CapabilityCheckResult, TpmAwareModelDef } from "./types";
 
 /**
  * Audits a model definition against given requirements, returning pass/fail and missing capabilities.
  */
 export function checkCapabilities(
-  model: ModelDef<bigint>,
+  model: TpmAwareModelDef,
   requirements: CapabilityRequirements
 ): CapabilityCheckResult {
   const missingCapabilities: string[] = [];
@@ -71,12 +71,43 @@ export function checkCapabilities(
   }
 
   if (
-    requirements.maxCostPerMTokMicro !== undefined &&
-    model.inputCostPerMTokMicro > requirements.maxCostPerMTokMicro
+    requirements.maxCuWeight !== undefined &&
+    cuWeight(model) > requirements.maxCuWeight
   ) {
     missingCapabilities.push("cost_limit");
     reasons.push(
-      `Model '${model.id}' input cost (${model.inputCostPerMTokMicro} CU) exceeds max allowed cost (${requirements.maxCostPerMTokMicro} CU)`
+      `Model '${model.id}' CU weight (${cuWeight(model)} CU) exceeds max allowed cost (${requirements.maxCuWeight} CU)`
+    );
+  }
+
+  if (
+    requirements.estimatedPromptTokens !== undefined &&
+    requirements.estimatedPromptTokens > 0 &&
+    model.tpmLimit !== undefined &&
+    model.tpmLimit > 0
+  ) {
+    const safeTpmCap = Math.floor(model.tpmLimit * 0.85);
+    if (requirements.estimatedPromptTokens > safeTpmCap) {
+      missingCapabilities.push("tpm_limit");
+      reasons.push(
+        `Model '${model.id}' 85% TPM cap (${safeTpmCap} tokens) is below estimated prompt tokens (${requirements.estimatedPromptTokens})`
+      );
+    }
+  }
+
+  const requestedModality = requirements.modality?.trim().toLowerCase();
+  const modelModality = model.modality?.trim().toLowerCase();
+  if (!requestedModality || requestedModality === "auto" || requestedModality === "chat") {
+    if (modelModality !== undefined && modelModality !== "chat") {
+      missingCapabilities.push("modality");
+      reasons.push(
+        `Model '${model.id}' modality '${modelModality}' is excluded from chat/auto routing`
+      );
+    }
+  } else if (modelModality !== requestedModality) {
+    missingCapabilities.push("modality");
+    reasons.push(
+      `Model '${model.id}' modality '${modelModality ?? "chat"}' does not match requested modality '${requestedModality}'`
     );
   }
 
@@ -92,7 +123,7 @@ export function checkCapabilities(
  * Fast boolean check whether a model satisfies all requirements.
  */
 export function isCapable(
-  model: ModelDef<bigint>,
+  model: TpmAwareModelDef,
   requirements: CapabilityRequirements
 ): boolean {
   return checkCapabilities(model, requirements).isCapable;
@@ -122,8 +153,17 @@ export function getRequiredCapabilityNames(requirements: CapabilityRequirements)
   if (requirements.provider) {
     caps.push(`provider=${requirements.provider}`);
   }
-  if (requirements.maxCostPerMTokMicro !== undefined) {
-    caps.push(`cost<=${requirements.maxCostPerMTokMicro}`);
+  if (requirements.maxCuWeight !== undefined) {
+    caps.push(`cost<=${requirements.maxCuWeight}`);
+  }
+  if (
+    requirements.estimatedPromptTokens !== undefined &&
+    requirements.estimatedPromptTokens > 0
+  ) {
+    caps.push(`tpm_tokens<=${requirements.estimatedPromptTokens}`);
+  }
+  if (requirements.modality) {
+    caps.push(`modality=${requirements.modality}`);
   }
   return caps;
 }

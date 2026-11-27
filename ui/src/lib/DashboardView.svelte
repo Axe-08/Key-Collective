@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import StandingCard from './standing/StandingCard.svelte';
   import type { ContributorStandingData } from './standing/types';
   import type { PoolStats, APIKey, CU } from './types';
@@ -19,6 +18,8 @@
     userAccount: UserAccount;
     projects: Project[];
     projectKeys: ProjectKey[];
+    /** Session rights: may this account lend to the community pool (D-21). */
+    communityPool?: boolean;
   }
 
   let {
@@ -34,6 +35,7 @@
     userAccount,
     projects = [],
     projectKeys = [],
+    communityPool = false,
   }: Props = $props();
 
   let contributionData = $state<{
@@ -48,7 +50,7 @@
     cu_borrowed_24h: 0,
   });
 
-  onMount(async () => {
+  async function loadContribution() {
     try {
       const res = await fetch('/api/pool/contribution', { credentials: 'same-origin' });
       if (res.ok) {
@@ -60,8 +62,16 @@
           cu_borrowed_24h: data.cu_borrowed_24h ?? 0,
         };
       }
-    } catch {
-      // Non-blocking fallback
+    } catch (err) {
+      console.error('Failed to load contribution:', err);
+    }
+  }
+
+  // QA-01: fetch only once the session has a user, and again when the user changes.
+  const accountId = $derived(userAccount?.id ?? '');
+  $effect(() => {
+    if (accountId) {
+      loadContribution();
     }
   });
 </script>
@@ -82,6 +92,18 @@
     </div>
 
     <div class="flex items-center gap-2">
+      <button
+        type="button"
+        onclick={() => {
+          loadContribution();
+          onRefresh?.();
+        }}
+        class="px-3 py-1.5 rounded-lg bg-surface-container-high hover:bg-surface-container-highest text-xs text-on-surface flex items-center gap-1.5 border border-outline-variant/30 cursor-pointer"
+        data-testid="refresh-dashboard-btn"
+      >
+        <span class="material-symbols-outlined text-[16px]">refresh</span>
+        <span>Refresh</span>
+      </button>
       {#if onOpenAddModal}
         <button
           type="button"
@@ -98,7 +120,7 @@
   <!-- Grid: StandingCard (Left 6 cols) + Today's Activity & Quick Endpoint (Right 6 cols) -->
   <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
     <div class="lg:col-span-6">
-      <StandingCard {standing} />
+      <StandingCard {standing} tenantId={accountId} />
     </div>
 
     <div class="lg:col-span-6 space-y-4">
@@ -116,7 +138,7 @@
           <div class="p-3 rounded-lg bg-surface-container-highest/40 border border-outline-variant/20">
             <span class="text-[10px] text-outline uppercase block">Personal Reqs</span>
             <span class="text-base font-bold text-on-surface mt-1 block">
-              {contributionData.personal_requests_today.toLocaleString()}
+              {(contributionData.personal_requests_today || stats.daily_quota_used || 0).toLocaleString()}
             </span>
           </div>
 
@@ -146,7 +168,6 @@
         <div class="pt-2 border-t border-outline-variant/20 space-y-1.5">
           <div class="text-[11px] text-outline flex items-center justify-between">
             <span>OpenAI-Compatible Gateway Endpoint</span>
-            <span class="text-secondary text-[10px]">Sub-15ms Edge Routing</span>
           </div>
           <div class="flex items-center gap-2">
             <code class="flex-1 px-3 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant/30 text-xs text-on-surface truncate">
@@ -177,6 +198,7 @@
       {projects}
       keys={projectKeys}
       providerKeys={keys}
+      {communityPool}
       onRefreshProviderKeys={onRefresh}
     />
   </div>

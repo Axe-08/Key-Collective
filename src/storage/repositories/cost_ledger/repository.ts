@@ -97,14 +97,18 @@ export class CostLedgerRepository {
     const usageEstimated = input.usageEstimated ?? 0;
     const borrowed = input.borrowed ?? 0;
     const lenderTenantId = input.lenderTenantId ?? null;
+    const modality = input.modality ?? "chat";
+    const audioSeconds = Math.max(0, Math.ceil(input.audioSeconds ?? 0));
+    const questionCount = Math.max(0, Math.trunc(input.questionCount ?? 0));
 
     const query = `
       INSERT INTO cost_ledger (
         id, request_id, tenant_id, key_id, provider, model_id,
         prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens,
         latency_ms, status_code, created_at,
-        cu, usage_estimated, borrowed, lender_tenant_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        cu, usage_estimated, borrowed, lender_tenant_id,
+        modality, audio_seconds, question_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     try {
@@ -127,7 +131,10 @@ export class CostLedgerRepository {
           this.toSqlInteger(cuBigInt),
           usageEstimated,
           borrowed,
-          lenderTenantId
+          lenderTenantId,
+          modality,
+          audioSeconds,
+          questionCount
         )
         .run();
     } catch (err: unknown) {
@@ -156,6 +163,9 @@ export class CostLedgerRepository {
       usageEstimated,
       borrowed,
       lenderTenantId,
+      modality,
+      audioSeconds,
+      questionCount,
     };
   }
 
@@ -371,6 +381,9 @@ export class CostLedgerRepository {
       usageEstimated,
       borrowed,
       lenderTenantId,
+      modality: input.modality ?? "chat",
+      audioSeconds: input.audioSeconds ?? 0,
+      questionCount: input.questionCount ?? 0,
     };
   }
 

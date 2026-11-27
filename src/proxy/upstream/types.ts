@@ -33,13 +33,21 @@ export const HOP_BY_HOP_HEADERS: readonly string[] = [
 export const CLIENT_AUTH_HEADERS: readonly string[] = [
   "authorization",
   "x-api-key",
+  "x-goog-api-key",
   "api-key",
   "proxy-authorization",
   "kc-token",
   "kc-tenant-id",
   "kc-trace-id",
   "kc-key-id",
+  "x-tenant-id",
 ] as const;
+
+/**
+ * Internal header prefixes stripped before any request goes to a provider (RA-02).
+ * Covers x-kc-trace-id, x-kc-tenant-id and any future x-kc-* header.
+ */
+export const INTERNAL_HEADER_PREFIXES: readonly string[] = ["x-kc-"] as const;
 
 /**
  * Default base URLs for supported model providers.
@@ -129,7 +137,7 @@ export interface UpstreamClientOptions {
 export interface UpstreamRequest {
   /** Target provider (e.g. "openai", "anthropic", "google", "groq", "deepseek") */
   provider: string;
-  /** Target model identifier (e.g. "gpt-4o", "gemini-2.0-flash", "claude-3-5-sonnet") */
+  /** Target model identifier (e.g. "gpt-4o", "gemini-3.5-flash", "claude-3-5-sonnet") */
   model?: string;
   /** Endpoint path (e.g. "/chat/completions", "/messages") or full URL */
   endpoint?: string;

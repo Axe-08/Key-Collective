@@ -53,6 +53,7 @@ export type FallbackTrigger =
   | "rate_limit"
   | "circuit_breaker_open"
   | "upstream_error"
+  | "model_unavailable"
   | "timeout"
   | "context_overflow";
 
@@ -60,6 +61,7 @@ export const FALLBACK_TRIGGERS: readonly FallbackTrigger[] = [
   "rate_limit",
   "circuit_breaker_open",
   "upstream_error",
+  "model_unavailable",
   "timeout",
   "context_overflow",
 ] as const;
@@ -72,7 +74,7 @@ export interface FallbackConfig {
   enabled: boolean;
   /** Maximum number of fallback attempts per request */
   maxRetries: number;
-  /** Explicit model fallback chains, e.g. { "gpt-4o": ["claude-3-5-sonnet", "gemini-2.0-flash"] } */
+  /** Explicit model fallback chains, e.g. { "gpt-4o": ["claude-3-5-sonnet", "gemini-3.5-flash"] } */
   fallbackChains?: Record<string, string[]>;
   /** Provider-level fallback order */
   providerFallbackOrder?: ModelProvider[];
@@ -188,7 +190,7 @@ export const DEFAULT_FALLBACK_CONFIG: FallbackConfig = {
   enabled: true,
   maxRetries: 3,
   backoffMs: 250,
-  triggers: ["rate_limit", "circuit_breaker_open", "upstream_error", "timeout"],
+  triggers: ["rate_limit", "circuit_breaker_open", "upstream_error", "model_unavailable", "timeout"],
 };
 
 /**

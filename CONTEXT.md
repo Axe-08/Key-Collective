@@ -12,7 +12,7 @@ Frontier and open-weights AI providers (Google Gemini, GroqCloud, SambaNova, Cer
 2. **Quota Choke:** During active coding sprints, evals, or agentic loops, developers hit rate limits (429 Resource Exhausted) within minutes.
 3. **Credit Card Barrier:** Students, global developers without international payment cards, and indie hackers cannot upgrade to commercial paid tiers. Existing gateways (LiteLLM, Portkey) are designed for billing meters and virtual credit deductions, not communal free-tier pooling.
 
-### The Key Collective Solution (v4.0 Commons)
+### The Key Collective Solution (v4.5 Multimodal Commons, Runtime `0.3.0`)
 Key Collective transforms fragmented, idle free-tier capacity into a **high-throughput, resilient reciprocal commons**:
 - **Contribution Model:** Developers deposit their zero-credit-card free-tier API keys into the pool.
 - **Multiplier Reward:** Contributing idle keys earns the developer a dynamic burst multiplier (1.5× to 4.5× baseline, up to 5.0× for Trusted Contributors).
@@ -44,7 +44,7 @@ Configured in `wrangler.jsonc`:
 |:---|:---|:---|:---|
 | `KEY_POOL` | Durable Object | `KeyPoolDO` | Per-tenant key health, rate limits, circuit breaker, dispatch counters, hero/parasite classifier |
 | `TENANT_QUOTA` | Durable Object | `TenantQuotaDO` | Per-tenant sliding window RPM/RPD, int64 community debt tracking, multiplier ceiling governor |
-| `POOL_COORDINATOR` | Durable Object | `PoolCoordinatorDO` | Global singleton: provider health aggregation, quality weights (`wProvider`), spiker emergency brake |
+| `POOL_COORDINATOR` | Durable Object | `PoolCoordinatorDO` | Provider-sharded coordinator (`pool:google`, `pool:groq`): per-`(key_id, model)` RPD/cooldown, ADR-006 co-tripping clusters, surge brake |
 | `DEMO_POOL` | Durable Object | `DemoDO` | Ephemeral playground rate limiting: 3 RPM / IP, 25 RPD / IP |
 | `DB` | D1 Database | `key-collective-d1` | Persistent relational storage (`api_keys`, `users`, `contributor_standing`, `consent_attestations`) |
 | `TELEMETRY` | Analytics Engine | `key_collective_telemetry` | High-throughput non-blocking telemetry stream |
@@ -261,3 +261,15 @@ make gate
    - Downstream error sanitization and header stripping
    - Abuse takedown timing shield (200ms uniform padding)
    - TelemetryCharts non-blocking stream consumption
+
+---
+
+## 🚀 9. v4.5 Multimodal Platform Additions (Runtime `0.3.0`, Migrations `0001`–`0028`)
+
+- **Free Tier Catalog (`src/router/registry/catalog.ts`):** 35 verified active Free Tier models across Google Gemini (24) and Groq (11) with scarcity-weighted `bigint` CU pricing and per-`(key_id, model)` RPD/cooldown isolation (`0026_v4_5_model_quotas.sql`).
+- **Native Gemini & Interactions (`/v1beta/*`):**
+  - `POST /v1beta/models/{model}:generateContent` & `:streamGenerateContent` (`src/worker/router/native_gemini/`)
+  - `POST|GET|DELETE /v1beta/interactions` (`src/worker/router/interactions/`, `0027_interactions_affinity.sql`): Layer-1 key pinning (`409 interaction_key_unavailable` on key loss, mandatory for `antigravity-preview-latest` `environment: "remote"`), plus Layer-2 `kc_int_*` encrypted turn-history replay (`history_crypto.ts`).
+  - `GET /v1beta/live` (`src/worker/router/live/`): WebSocket proxy for `BidiGenerateContent` / `BidiGenerateMusic` with disconnect CU settlement.
+- **Utility & Audio Endpoints:** `POST /v1/embeddings`, `POST /v1beta/models/{model}:embedContent`, `POST /v1beta/decisions`, `POST /v1/audio/transcriptions` (25 MiB cap, Groq→Google), `POST /v1/audio/speech` (Groq→Google WAV), and `422 unsupported_fallback_capability` strict header guards.
+- **ADR-006 Co-Tripping Clustering (`0028_quota_clusters.sql`):** Pearson bitset correlation (`r >= 0.85` across `>= 3` 5-min windows), shared cluster RPM caps, `1 / clusterSize` lender CU credit division, `GET /api/admin/clusters`, and `ClustersView.svelte`.

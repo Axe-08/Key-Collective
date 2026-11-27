@@ -13,9 +13,10 @@
   import KeysView from './KeysView.svelte';
   import ProvidersView from './ProvidersView.svelte';
   import AuditLogView from './AuditLogView.svelte';
+  import ClustersView from './ClustersView.svelte';
 
   let {
-    adminEmail = 'admin@keycollective.io',
+    adminEmail = '',
     onNavigate,
   }: {
     adminEmail?: string;
@@ -23,7 +24,7 @@
   } = $props();
 
   // Admin sub-navigation view mode
-  let adminTab = $state<'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'audit' | 'velocity' | 'circuits'>('surveillance');
+  let adminTab = $state<'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'clusters' | 'audit' | 'velocity' | 'circuits'>('surveillance');
 
   // Edge host & cluster identification
   const edgeHost = 'admin.key-col.axe08.tech';
@@ -107,7 +108,7 @@
       ? poolSummary.providers
       : [
           { provider: 'gemini', name: 'Google Gemini Flash', model: 'gemini-1.5-flash-latest', activeKeys: 0, healthyKeys: 0, rateLimitedKeys: 0, rpmLimit: 0, currentRpm: 0, status: 'healthy' },
-          { provider: 'groq', name: 'Groq LLaMA 3.3', model: 'llama-3.3-70b-versatile', activeKeys: 0, healthyKeys: 0, rateLimitedKeys: 0, rpmLimit: 0, currentRpm: 0, status: 'healthy' },
+          { provider: 'groq', name: 'Groq LLaMA 3.3', model: 'openai/gpt-oss-120b', activeKeys: 0, healthyKeys: 0, rateLimitedKeys: 0, rpmLimit: 0, currentRpm: 0, status: 'healthy' },
           { provider: 'cerebras', name: 'Cerebras Inference', model: 'llama3.1-8b', activeKeys: 0, healthyKeys: 0, rateLimitedKeys: 0, rpmLimit: 0, currentRpm: 0, status: 'healthy' },
           { provider: 'deepseek', name: 'DeepSeek Reasoner', model: 'deepseek-reasoner', activeKeys: 0, healthyKeys: 0, rateLimitedKeys: 0, rpmLimit: 0, currentRpm: 0, status: 'healthy' },
         ]
@@ -475,6 +476,7 @@
       <TenantsView
         {tenants}
         {adminEmail}
+        onAdminAction={handleAdminAction}
         onResetQuota={async (tenantId, reason) => {
           await handleAdminAction({ action: 'RESET_QUOTA', targetTenantId: tenantId, reason, adminEmail });
         }}
@@ -504,6 +506,18 @@
         {circuits}
         onCircuitOverride={handleCircuitOverride}
       />
+    </section>
+  {/if}
+
+  {#if adminTab === 'clusters'}
+    <section class="space-y-4">
+      <ClustersView />
+    </section>
+  {/if}
+
+  {#if adminTab === 'clusters'}
+    <section class="space-y-4">
+      <ClustersView />
     </section>
   {/if}
 

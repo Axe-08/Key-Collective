@@ -10,16 +10,26 @@
 set -euo pipefail
 BASE="${WP_BASE:-docs/intent-audit-and-remediation}"
 cd "$(git rev-parse --show-toplevel)"
+RED_LOG="${WP_RED_LOG:-.wp/red.log}"
 
 run_tests() {
-  local node=() workers=()
+  local node=() workers=() ui=() uidom=()
   for f in "$@"; do
-    case "$f" in test/integration/*|test/do/*|tests/admin/*) workers+=("$f") ;; *) node+=("$f") ;; esac
+    case "$f" in
+      test/integration/*|test/do/*|tests/admin/*) workers+=("$f") ;;
+      ui/src/*.dom.test.ts) uidom+=("${f#ui/}") ;;
+      ui/src/*) ui+=("${f#ui/}") ;;
+      *) node+=("$f") ;;
+    esac
   done
   local status=0
   if ((${#node[@]})); then npx vitest run "${node[@]}" || status=$?; fi
   if [[ $status -ne 0 ]]; then return $status; fi
   if ((${#workers[@]})); then npx vitest run -c vitest.workers.config.ts "${workers[@]}" || status=$?; fi
+  if [[ $status -ne 0 ]]; then return $status; fi
+  if ((${#ui[@]})); then npx vitest run --root ui "${ui[@]}" || status=$?; fi
+  if [[ $status -ne 0 ]]; then return $status; fi
+  if ((${#uidom[@]})); then npx vitest run --root ui -c vitest.dom.config.ts "${uidom[@]}" || status=$?; fi
   return $status
 }
 
@@ -92,14 +102,22 @@ selftest() {
 
 verify_tasks() {
   local wp="$1" branch="wp/$1"
+  local progress_file="${WP_PROGRESS_FILE:-docs/PROGRESS.md}"
+  if [[ -z "${WP_PROGRESS_FILE:-}" && ! -f "$progress_file" ]]; then
+    progress_file="docs/research/PROGRESS_PHASE3_PHASEF.md"
+  fi
+  if [[ ! -f "$progress_file" ]]; then
+    echo "FINISH FAILED: progress file not found: $progress_file" >&2
+    return 1
+  fi
   local section
   section=$(awk -v wp="### $wp" '
     $0 == wp || index($0, wp " ") == 1 { in_sec=1; next }
     in_sec && /^##/ { exit }
     in_sec { print }
-  ' docs/PROGRESS.md)
+  ' "$progress_file")
   if [[ -z "$section" ]]; then
-    echo "FINISH FAILED: section ### $wp not found in docs/PROGRESS.md" >&2
+    echo "FINISH FAILED: section ### $wp not found in $progress_file" >&2
     return 1
   fi
   local unticked
@@ -120,7 +138,7 @@ verify_tasks() {
   while IFS= read -r subj; do
     [[ -z "$subj" ]] && continue
     local count
-    count=$(printf '%s\n' "$subj" | grep -oE 'T-[0-9A-Z]+\.[0-9]+\.[0-9]+' | sort -u | wc -l)
+    count=$(printf '%s\n' "$subj" | { grep -oE 'T-[0-9A-Z]+\.[0-9]+\.[0-9]+' || true; } | sort -u | wc -l)
     if (( count > 1 )); then
       echo "FINISH FAILED: commit subject names more than one task id: $subj" >&2
       return 1
@@ -129,8 +147,8 @@ verify_tasks() {
       local ctid
       ctid=$(printf '%s\n' "$subj" | grep -oE 'T-[0-9A-Z]+\.[0-9]+\.[0-9]+' | head -1 || true)
       if [[ -n "$ctid" ]]; then
-        if [[ ! -f .wp/red.log ]] || ! grep -Eq "^${ctid//./\\.} " .wp/red.log; then
-          echo "FINISH FAILED: missing .wp/red.log entry for feat/fix task $ctid" >&2
+        if [[ ! -f "$RED_LOG" ]] || ! grep -Eq "^${ctid//./\\.} " "$RED_LOG"; then
+          echo "FINISH FAILED: missing $RED_LOG entry for feat/fix task $ctid" >&2
           return 1
         fi
       fi
@@ -159,8 +177,8 @@ case "$cmd" in
     fi
     if run_tests "$@"; then echo "RED CHECK FAILED: the new tests already pass"; exit 1; fi
     if [[ -n "$tid" ]]; then
-      mkdir -p .wp
-      echo "$tid $(git rev-parse HEAD) $*" >> .wp/red.log
+      mkdir -p "$(dirname "$RED_LOG")"
+      echo "$tid $(git rev-parse HEAD) $*" >> "$RED_LOG"
     fi
     echo "red check ok: tests fail before the fix"
     ;;

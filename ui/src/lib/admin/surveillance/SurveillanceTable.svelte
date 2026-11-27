@@ -348,7 +348,7 @@
                                 <td class="p-2.5 text-right whitespace-nowrap">
                                   <div class="inline-flex items-center gap-1.5">
                                     <!-- 1-Click Approve / Activate (Bypass 24h Observation or Lift Quarantine) -->
-                                    {#if k.community_routing_status === 'OBSERVATION' || k.community_routing_status === 'QUARANTINED'}
+                                    {#if k.pool_type === 'COMMUNITY' && (k.community_routing_status === 'OBSERVATION' || k.community_routing_status === 'QUARANTINED')}
                                       <button
                                         type="button"
                                         onclick={() => onUpdateKeyRoutingStatus?.(k.id, 'ACTIVE')}
@@ -358,7 +358,7 @@
                                         <span class="material-symbols-outlined text-[14px]">check_circle</span>
                                         <span>Approve &amp; Activate</span>
                                       </button>
-                                    {:else if k.community_routing_status === 'ACTIVE'}
+                                    {:else if k.pool_type === 'COMMUNITY' && k.community_routing_status === 'ACTIVE'}
                                       <!-- Quarantine Key -->
                                       <button
                                         type="button"
@@ -371,15 +371,17 @@
                                       </button>
                                     {/if}
 
-                                    <!-- Switch Pool Mode (COMMUNITY <-> PRIVATE) -->
-                                    <button
-                                      type="button"
-                                      onclick={() => onUpdateKeyPoolMode?.(k.id, k.pool_type === 'COMMUNITY' ? 'PRIVATE' : 'COMMUNITY')}
-                                      class="px-2 py-1 rounded bg-surface-container-high hover:bg-surface-container-highest text-outline hover:text-on-surface text-[11px] border border-outline-variant/30 cursor-pointer transition-colors"
-                                      title="Switch key between Community and Private pool"
-                                    >
-                                      {k.pool_type === 'COMMUNITY' ? 'To Private' : 'To Community'}
-                                    </button>
+                                    <!-- Eject Community Key to Private (Admins cannot donate private keys) -->
+                                    {#if k.pool_type === 'COMMUNITY'}
+                                      <button
+                                        type="button"
+                                        onclick={() => onUpdateKeyPoolMode?.(k.id, 'PRIVATE')}
+                                        class="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] border border-amber-500/30 cursor-pointer transition-colors"
+                                        title="Eject key from community pool to private"
+                                      >
+                                        Eject to Private
+                                      </button>
+                                    {/if}
 
                                     <!-- Delete Key -->
                                     <button

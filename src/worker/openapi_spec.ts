@@ -14,8 +14,7 @@ export const OPENAPI_SPEC = {
       "Enterprise multi-tenant LLM router and dynamic key pool with zero-plaintext storage, AES-256-GCM encryption, sub-10ms edge routing, and automated failover.",
     contact: {
       name: "Key Collective Team",
-      url: "https://key-col.axe08.tech",
-      email: "support@keycollective.io",
+      url: "https://console.key-col.axe08.tech",
     },
     license: {
       name: "MIT",
@@ -69,13 +68,6 @@ export const OPENAPI_SPEC = {
               enum: ["strict", "lenient"],
               default: "lenient",
             },
-          },
-          {
-            name: "x-tenant-id",
-            in: "header",
-            description: "Tenant namespace for key isolation (administrators only)",
-            required: false,
-            schema: { type: "string" },
           },
         ],
         requestBody: {
@@ -183,7 +175,7 @@ export const OPENAPI_SPEC = {
             name: "model_id",
             in: "path",
             required: true,
-            description: "Target model ID or alias (e.g. 'gemini-2.5-flash')",
+            description: "Target model ID or alias (e.g. 'gemini-3.5-flash')",
             schema: { type: "string" },
           },
         ],
@@ -208,6 +200,110 @@ export const OPENAPI_SPEC = {
         },
       },
     },
+    "/embeddings": {
+      post: {
+        tags: ["Models"],
+        summary: "Create vector embeddings",
+        description: "OpenAI-compatible embeddings proxy for gemini-embedding-001 and gemini-embedding-2.",
+        security: [{ BearerAuth: [] }],
+        responses: {
+          "200": { description: "Embedding vectors returned" },
+        },
+      },
+    },
+    "/models/{model}:generateContent": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      post: {
+        tags: ["Chat"],
+        summary: "Native Gemini generateContent",
+        description: "Native Google GenAI REST proxy supporting Bearer, x-goog-api-key, or ?key= auth.",
+        parameters: [{ name: "model", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Native GenerateContentResponse" } },
+      },
+    },
+    "/models/{model}:streamGenerateContent": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      post: {
+        tags: ["Chat"],
+        summary: "Native Gemini streamGenerateContent",
+        description: "Streaming SSE native Google GenAI REST proxy.",
+        parameters: [{ name: "model", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "SSE stream of GenerateContentResponse chunks" } },
+      },
+    },
+    "/models/{model}:embedContent": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      post: {
+        tags: ["Models"],
+        summary: "Native Gemini embedContent",
+        description: "Native Google GenAI embedContent endpoint.",
+        parameters: [{ name: "model", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Native EmbedContentResponse" } },
+      },
+    },
+    "/interactions": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      post: {
+        tags: ["Chat"],
+        summary: "Create stateful Interaction or Antigravity run",
+        description: "Stateful Google Interactions API with Layer-1 key pinning and Layer-2 encrypted replay.",
+        responses: { "200": { description: "Interaction session object" } },
+      },
+    },
+    "/interactions/{id}": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      get: {
+        tags: ["Chat"],
+        summary: "Poll interaction status",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Interaction status & terminal usage" } },
+      },
+      delete: {
+        tags: ["Chat"],
+        summary: "Delete interaction session",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: { "200": { description: "Interaction deleted" } },
+      },
+    },
+    "/decisions": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      post: {
+        tags: ["Models"],
+        summary: "High-RPD Boolean Decisions API",
+        description: "Proxy for gemini-decision-1 (up to 1,000 questions per request).",
+        responses: { "200": { description: "Decision scores" } },
+      },
+    },
+    "/audio/transcriptions": {
+      post: {
+        tags: ["Models"],
+        summary: "Speech-to-Text transcription",
+        description: "Bidirectional STT proxy (Groq Whisper primary -> Google STT fallback).",
+        security: [{ BearerAuth: [] }],
+        responses: { "200": { description: "Transcription JSON" } },
+      },
+    },
+    "/audio/speech": {
+      post: {
+        tags: ["Models"],
+        summary: "Text-to-Speech synthesis",
+        description: "Bidirectional TTS proxy (Groq Orpheus primary -> Google TTS WAV fallback).",
+        security: [{ BearerAuth: [] }],
+        responses: { "200": { description: "Binary audio stream" } },
+      },
+    },
+    "/live": {
+      servers: [{ url: "https://api.key-col.axe08.tech/v1beta", description: "Google GenAI Native v1beta" }],
+      get: {
+        tags: ["Models"],
+        summary: "Live API WebSocket proxy",
+        description: "Bidirectional WebSocket bridge for BidiGenerateContent and BidiGenerateMusic (426 without Upgrade: websocket).",
+        responses: {
+          "101": { description: "Switching Protocols (WebSocket)" },
+          "426": { description: "Upgrade Required" },
+        },
+      },
+    },
     "/health": {
       get: {
         tags: ["System"],
@@ -222,7 +318,7 @@ export const OPENAPI_SPEC = {
                   type: "object",
                   properties: {
                     status: { type: "string", example: "healthy" },
-                    version: { type: "string", example: "0.2.0" },
+                    version: { type: "string", example: "0.3.0" },
                     runtime: { type: "string", example: "cloudflare-workers" },
                     timestamp: { type: "string", format: "date-time" },
                   },
@@ -430,8 +526,8 @@ export const OPENAPI_SPEC = {
         properties: {
           model: {
             type: "string",
-            description: "Model ID or alias (e.g. 'gemini-2.5-flash', 'llama-3.3-70b-versatile')",
-            example: "gemini-2.5-flash",
+            description: "Model ID or alias (e.g. 'gemini-3.5-flash', 'openai/gpt-oss-120b')",
+            example: "gemini-3.5-flash",
           },
           messages: {
             type: "array",
@@ -526,7 +622,7 @@ export const OPENAPI_SPEC = {
       Model: {
         type: "object",
         properties: {
-          id: { type: "string", example: "gemini-2.5-flash" },
+          id: { type: "string", example: "gemini-3.5-flash" },
           object: { type: "string", example: "model" },
           owned_by: { type: "string", example: "google" },
           context_window: { type: "integer", example: 1048576 },

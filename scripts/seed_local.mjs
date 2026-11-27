@@ -139,47 +139,62 @@ INSERT OR REPLACE INTO api_keys (
 );`);
   }
 
-  // 4. Model Registry records
+  // 4. Model Registry records (v4.5 Free Tier catalog)
   sqlStatements.push(`
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-2.5-flash', 'google', '["gemini-flash", "google-flash", "flash-2.5"]', 1048576, 65536, 0, 0, 1
+  'gemma-4-26b-a4b-it', 'google', '["gemma-26b"]', 131072, 8192, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-3.5-flash', 'google', '["gemini-3.5", "flash-3.5"]', 1048576, 65536, 0, 0, 1
+  'gemma-4-31b-it', 'google', '["gemma-31b"]', 131072, 8192, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-3.5-flash-lite', 'google', '["flash-lite", "gemini-lite"]', 1048576, 65536, 0, 0, 1
+  'gemini-3.5-flash-lite', 'google', '["fast", "flash-lite", "gemini-lite"]', 1048576, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-3.1-pro-preview', 'google', '["gemini-pro", "gemini-3.1-pro", "pro-3.1"]', 1048576, 65536, 0, 0, 1
+  'gemini-3.1-flash-lite', 'google', '[]', 1048576, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-3.8-flash', 'google', '["smart-fast-next", "gemini-3.8", "flash-3.8"]', 1048576, 65536, 0, 0, 1
+  'gemini-3.8-flash', 'google', '["smart-fast", "gemini-3.8", "flash-3.8"]', 1048576, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'qwen/qwen3.6-27b', 'groq', '["groq-code", "qwen-27b"]', 131072, 8192, 0, 0, 1
+  'gemini-3.6-flash', 'google', '[]', 1048576, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'qwen/qwen3.8-27b', 'groq', '["qwen-3.8", "groq-qwen"]', 131072, 8192, 0, 0, 1
+  'gemini-3-flash-preview', 'google', '[]', 1048576, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'openai/gpt-oss-120b', 'groq', '["groq-oss", "gpt-oss", "gpt-oss-120b"]', 131072, 65536, 0, 0, 1
+  'gemini-robotics-er-2-preview', 'google', '[]', 1048576, 65536, 0, 0, 1
+);
+INSERT OR REPLACE INTO model_registry (
+  id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
+) VALUES (
+  'gemini-4-hydrogen', 'google', '["coder-high"]', 1048576, 65536, 0, 0, 1
+);
+INSERT OR REPLACE INTO model_registry (
+  id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
+) VALUES (
+  'qwen/qwen3.8-27b', 'groq', '["qwen-3.8", "groq-qwen"]', 131072, 16384, 0, 0, 1
+);
+INSERT OR REPLACE INTO model_registry (
+  id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
+) VALUES (
+  'openai/gpt-oss-120b', 'groq', '["open-groq", "groq-oss", "gpt-oss", "gpt-oss-120b"]', 131072, 65536, 0, 0, 1
 );
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
@@ -189,12 +204,7 @@ INSERT OR REPLACE INTO model_registry (
 INSERT OR REPLACE INTO model_registry (
   id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
 ) VALUES (
-  'gemini-2.0-flash', 'google', '["smart-fast", "fast-model", "fast"]', 1048576, 8192, 100000, 400000, 1
-);
-INSERT OR REPLACE INTO model_registry (
-  id, provider, logical_aliases, context_window, max_output_tokens, input_cost_per_mtok_micro, output_cost_per_mtok_micro, is_active
-) VALUES (
-  'llama-3.3-70b-versatile', 'groq', '["fast-model", "smart-fast"]', 128000, 32768, 590000, 790000, 1
+  'allam-2-7b', 'groq', '[]', 4096, 4096, 0, 0, 1
 );
 `);
 

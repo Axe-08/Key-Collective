@@ -88,6 +88,8 @@ export interface AuthMiddlewareOptions {
   throwOnError?: boolean;
   /** Optional TenantQuota DurableObject namespace override */
   tenantQuota?: DurableObjectNamespace;
+  /** Allow x-goog-api-key header and ?key= query param (auto-enabled on /v1beta/* routes) */
+  allowV1BetaHeaders?: boolean;
 }
 
 /**

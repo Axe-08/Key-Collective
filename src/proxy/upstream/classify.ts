@@ -7,8 +7,13 @@
  * - 429 with Gemini `QuotaFailure.violations[].quotaId` containing `PerDay`,
  *   or Groq `x-ratelimit-remaining-requests: 0` with reset > 1 h -> `rpd_exhausted` (`COOLDOWN`)
  * - other 429 -> `rpm_limited` (`COOLDOWN` for `retry-after`, default 60 s)
+ * - 404, or 400/404 with Groq `code` `model_not_found` / `model_decommissioned` -> `model_unavailable`
+ *   (WP-F.2 RA-05: a fact about the model, not the key; no key action, no breaker change, fall back
+ *   to the next candidate model)
  * - 5xx, timeout -> `upstream_error` (breaker failure; open after 5 consecutive, half-open after 60 s)
- * - 400 -> `request_error` (no key action; return 400 to client sanitised, do not fall back)
+ * - 400 with Gemini `ErrorInfo.reason = "API_KEY_INVALID"` (or `INVALID_ARGUMENT` + "API key not valid")
+ *   -> `key_invalid` (WP-F.2 RA-04: Gemini answers an invalid or revoked key with HTTP 400)
+ * - other 400 -> `request_error` (no key action; return 400 to client sanitised, do not fall back)
  */
 
 import { parseRetryAfter } from "./headers";
@@ -19,6 +24,7 @@ export type UpstreamOutcome =
   | "rpd_exhausted"
   | "rpm_limited"
   | "upstream_error"
+  | "model_unavailable"
   | "request_error";
 
 export interface UpstreamResponseInput {
@@ -97,35 +103,109 @@ export function parseResetDurationSeconds(
   return null;
 }
 
-function hasGeminiPerDayQuotaViolation(body: unknown): boolean {
-  if (!body) return false;
-
+function unwrapErrorRoot(body: unknown): Record<string, unknown> | null {
   let parsed: unknown = body;
   if (typeof body === "string") {
     const trimmed = body.trim();
-    if (trimmed.length === 0) return false;
+    if (trimmed.length === 0) return null;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      // Fallback if body is raw text containing QuotaFailure and PerDay
-      return /QuotaFailure/i.test(trimmed) && /PerDay/i.test(trimmed);
+      // Not JSON (truncated or plain text): callers fall back to text matching.
+      return null;
     }
   }
+  if (Array.isArray(parsed)) {
+    parsed = parsed[0];
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
 
-  if (!parsed || typeof parsed !== "object") return false;
-  const root = parsed as Record<string, unknown>;
+function parseErrorBody(body: unknown): Record<string, unknown> | null {
+  const root = unwrapErrorRoot(body);
+  if (!root) return null;
+  return root.error && typeof root.error === "object" && !Array.isArray(root.error)
+    ? (root.error as Record<string, unknown>)
+    : root;
+}
+
+function getErrorDetails(body: unknown): unknown[] {
+  const root = unwrapErrorRoot(body);
+  if (!root) return [];
   const errObj =
-    root.error && typeof root.error === "object"
+    root.error && typeof root.error === "object" && !Array.isArray(root.error)
       ? (root.error as Record<string, unknown>)
       : root;
+  if (Array.isArray(errObj.details)) return errObj.details;
+  if (Array.isArray(root.details)) return root.details;
+  return [];
+}
 
-  const details = Array.isArray(errObj.details)
-    ? errObj.details
-    : Array.isArray(root.details)
-    ? root.details
-    : [];
+/**
+ * Extracts `google.rpc.RetryInfo.retryDelay` (e.g. `"16s"`) from a Gemini error body.
+ */
+function extractGeminiRetryDelaySeconds(body: unknown, nowMs: number): number | null {
+  for (const detail of getErrorDetails(body)) {
+    if (!detail || typeof detail !== "object") continue;
+    const d = detail as Record<string, unknown>;
+    const typeStr = typeof d["@type"] === "string" ? d["@type"] : "";
+    if (typeStr && !typeStr.includes("RetryInfo")) continue;
+    if (typeof d.retryDelay === "string") {
+      const parsed = parseResetDurationSeconds(d.retryDelay, nowMs);
+      if (parsed !== null && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
 
+const API_KEY_NOT_VALID = /API key not valid/i;
+
+/**
+ * Gemini invalid/revoked key (live, docs/specs/gcp_probe.md): HTTP 400, `status: INVALID_ARGUMENT`,
+ * `details[].reason = "API_KEY_INVALID"` on a `google.rpc.ErrorInfo`.
+ */
+function isGeminiInvalidKeyBody(body: unknown): boolean {
+  const errObj = parseErrorBody(body);
+  if (!errObj) {
+    return typeof body === "string" && (/API_KEY_INVALID/.test(body) || API_KEY_NOT_VALID.test(body));
+  }
+  const details = Array.isArray(errObj.details) ? errObj.details : [];
   for (const detail of details) {
+    if (!detail || typeof detail !== "object") continue;
+    if ((detail as Record<string, unknown>).reason === "API_KEY_INVALID") return true;
+  }
+  return (
+    errObj.status === "INVALID_ARGUMENT" &&
+    typeof errObj.message === "string" &&
+    API_KEY_NOT_VALID.test(errObj.message)
+  );
+}
+
+const MODEL_UNAVAILABLE_CODES = new Set(["model_not_found", "model_decommissioned"]);
+
+/** Groq (OpenAI-style) `error.code` naming a missing or retired model. */
+function isModelUnavailableBody(body: unknown): boolean {
+  const errObj = parseErrorBody(body);
+  if (!errObj) {
+    return typeof body === "string" && /\b(model_not_found|model_decommissioned)\b/.test(body);
+  }
+  return typeof errObj.code === "string" && MODEL_UNAVAILABLE_CODES.has(errObj.code);
+}
+
+function hasGeminiPerDayQuotaViolation(body: unknown): boolean {
+  if (!body) return false;
+
+  const errObj = parseErrorBody(body);
+  if (!errObj) {
+    return (
+      typeof body === "string" &&
+      /QuotaFailure/i.test(body) &&
+      /PerDay/i.test(body)
+    );
+  }
+
+  for (const detail of getErrorDetails(body)) {
     if (!detail || typeof detail !== "object") continue;
     const d = detail as Record<string, unknown>;
     const typeStr = typeof d["@type"] === "string" ? d["@type"] : "";
@@ -187,7 +267,9 @@ export function classifyUpstreamResponse(
     if (hasGeminiPerDayQuotaViolation(input.body)) {
       const retryAfterRaw = getHeader(input.headers, "retry-after");
       const resetSec =
-        parseResetDurationSeconds(retryAfterRaw, nowMs) ?? DEFAULT_RPD_COOLDOWN_SECONDS;
+        parseResetDurationSeconds(retryAfterRaw, nowMs) ??
+        extractGeminiRetryDelaySeconds(input.body, nowMs) ??
+        DEFAULT_RPD_COOLDOWN_SECONDS;
       const effectiveSec = Math.max(ONE_HOUR_SECONDS + 1, resetSec);
       return {
         outcome: "rpd_exhausted",
@@ -215,15 +297,29 @@ export function classifyUpstreamResponse(
       }
     }
 
-    // 3. Other 429 -> rpm_limited (COOLDOWN for retry-after, default 60 s)
+    // 3. Other 429 -> rpm_limited (COOLDOWN for retry-after or RetryInfo.retryDelay, default 60 s)
     const retryAfterHeader = getHeader(input.headers, "retry-after");
     const retryAfterSeconds = retryAfterHeader
       ? parseResetDurationSeconds(retryAfterHeader, nowMs) ?? parseRetryAfter(retryAfterHeader)
-      : 60;
+      : extractGeminiRetryDelaySeconds(input.body, nowMs) ?? 60;
     return {
       outcome: "rpm_limited",
       retryAfterSeconds,
       cooldownUntilMs: nowMs + retryAfterSeconds * 1000,
+      shouldFallback: true,
+    };
+  }
+
+  if (status === 404 || (status === 400 && isModelUnavailableBody(input.body))) {
+    return {
+      outcome: "model_unavailable",
+      shouldFallback: true,
+    };
+  }
+
+  if (status === 400 && isGeminiInvalidKeyBody(input.body)) {
+    return {
+      outcome: "key_invalid",
       shouldFallback: true,
     };
   }

@@ -30,11 +30,11 @@
   );
 
   let quotaPercent = $derived.by(() => {
-    if (!stats || !stats.daily_quota_limit || stats.daily_quota_limit === 0) {
-      return 0;
-    }
-    const percent = Math.round((stats.daily_quota_used / stats.daily_quota_limit) * 100);
-    return Math.min(100, Math.max(0, percent));
+    const used = cuUsedToday ?? stats?.cu_used_today ?? stats?.daily_quota_used ?? 0;
+    const allowance = stats?.cu_allowance_today || stats?.daily_quota_limit || 0;
+    if (allowance <= 0 || !used || used <= 0) return 0;
+    const ratio = (used / allowance) * 100;
+    return ratio > 0 && ratio < 1 ? 1 : Math.min(100, Math.round(ratio));
   });
 
   function handleTabClick(tab: string) {
@@ -176,9 +176,14 @@
         <div class="bg-gradient-to-r from-primary to-secondary h-full rounded-full transition-all duration-500" style="width: {quotaPercent}%;"></div>
       </div>
       <div class="flex justify-between items-center text-[10px] font-mono text-on-surface-variant pt-0.5">
-        <span class="text-secondary font-medium" title="Credit Unit Accounting ({cuUsedToday} CU)">
-          {formatCu(cuUsedToday)} CU today
+        <span class="text-secondary font-medium" title="Credit Unit Accounting ({cuUsedToday ?? stats?.cu_used_today ?? 0} CU)">
+          {formatCu(cuUsedToday ?? stats?.cu_used_today ?? 0)} CU today
         </span>
+        {#if stats?.cu_allowance_today || stats?.daily_quota_limit}
+          <span class="text-outline">
+            / {formatCu(stats.cu_allowance_today || stats.daily_quota_limit)} CU limit
+          </span>
+        {/if}
       </div>
     </div>
 
@@ -192,5 +197,20 @@
       <span class="material-symbols-outlined text-[18px]" data-icon="security">security</span>
       <span>Report / Takedown</span>
     </button>
+
+    <!-- Support / GitHub Issues Link -->
+    <a
+      href="https://github.com/Axe-08/Key-Collective/issues"
+      target="_blank"
+      rel="noopener noreferrer"
+      data-testid="nav-link-support"
+      class="w-full flex items-center justify-between px-3 py-1.5 rounded-lg text-outline hover:text-on-surface hover:bg-surface-container/50 text-label-md font-label-md transition-colors cursor-pointer text-left"
+    >
+      <div class="flex items-center gap-3">
+        <span class="material-symbols-outlined text-[18px]" data-icon="help">help</span>
+        <span>Support</span>
+      </div>
+      <span class="material-symbols-outlined text-[14px] text-outline">open_in_new</span>
+    </a>
   </div>
 </aside>

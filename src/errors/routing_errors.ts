@@ -373,6 +373,42 @@ export class FallbackExhaustedError extends DomainError {
   }
 }
 
+/**
+ * NoCapacityError (HTTP 503)
+ * Thrown when the cascade was exhausted only because no candidate provider had a key
+ * available to lease (QA-08). No upstream was reached, so this is a capacity condition,
+ * not an upstream or internal failure. The client should retry later.
+ */
+export class NoCapacityError extends DomainError {
+  public override readonly name = "NoCapacityError";
+  public readonly attemptedRoutes: readonly FallbackAttempt[];
+  public readonly retryAfterSeconds: number;
+
+  constructor(
+    attemptedRoutes: readonly FallbackAttempt[],
+    retryAfterSeconds = 30,
+    message = "No provider capacity is available for this request right now; retry later"
+  ) {
+    super(message, {
+      statusCode: 503,
+      code: "no_capacity",
+      details: { attemptedRoutes: [...attemptedRoutes] },
+    });
+    this.attemptedRoutes = [...attemptedRoutes];
+    this.retryAfterSeconds = retryAfterSeconds;
+    Object.setPrototypeOf(this, NoCapacityError.prototype);
+  }
+}
+
+export function isNoCapacityError(value: unknown): value is NoCapacityError {
+  return (
+    value instanceof NoCapacityError ||
+    (typeof value === "object" &&
+      value !== null &&
+      (value as Record<string, unknown>).name === "NoCapacityError")
+  );
+}
+
 // Type Guards
 export function isCircuitBreakerTrippedError(value: unknown): value is CircuitBreakerTrippedError {
   return (
@@ -617,6 +653,61 @@ export function isQuotaJailError(value: unknown): value is QuotaJailError {
       value !== null &&
       (value as Record<string, unknown>).name === "QuotaJailError")
   );
+}
+
+/**
+ * PinnedKeyUnavailableError (HTTP 409)
+ * Thrown when a Layer-1 pinned interaction key is exhausted, quarantined, in cooldown,
+ * or disallowed by borrower quota jail.
+ */
+export class PinnedKeyUnavailableError extends DomainError {
+  public override readonly name = "PinnedKeyUnavailableError";
+  public readonly keyId?: string;
+  public readonly reason?: string;
+
+  constructor(
+    message = "The API key pinned to this interaction is temporarily unavailable or exhausted.",
+    options: { keyId?: string; reason?: string } = {}
+  ) {
+    super(message, {
+      statusCode: 409,
+      code: "interaction_key_unavailable",
+      details: {
+        ...(options.keyId ? { keyId: options.keyId } : {}),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    });
+    this.keyId = options.keyId;
+    this.reason = options.reason;
+    Object.setPrototypeOf(this, PinnedKeyUnavailableError.prototype);
+  }
+}
+
+/**
+ * UnsupportedFallbackCapabilityError (HTTP 422)
+ * Thrown when a request cannot fall back to an alternate provider/model without
+ * silent truncation or capability loss (`TC-V45-20`, `FR-37`).
+ */
+export class UnsupportedFallbackCapabilityError extends DomainError {
+  public override readonly name = "UnsupportedFallbackCapabilityError";
+  public readonly reason?: string;
+
+  constructor(
+    message = "Requested payload capabilities are unsupported by the fallback target.",
+    options: { reason?: string; targetModel?: string; targetProvider?: string } = {}
+  ) {
+    super(message, {
+      statusCode: 422,
+      code: "unsupported_fallback_capability",
+      details: {
+        ...(options.reason ? { reason: options.reason } : {}),
+        ...(options.targetModel ? { targetModel: options.targetModel } : {}),
+        ...(options.targetProvider ? { targetProvider: options.targetProvider } : {}),
+      },
+    });
+    this.reason = options.reason;
+    Object.setPrototypeOf(this, UnsupportedFallbackCapabilityError.prototype);
+  }
 }
 
 

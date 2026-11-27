@@ -40,7 +40,8 @@
   } = $props();
 
   import { onMount } from 'svelte';
-  
+  import { notificationsFeed } from './notifications_feed';
+
   let isNotificationsOpen = $state(false);
   let isProfileMenuOpen = $state(false);
   let isDevMenuOpen = $state(false);
@@ -51,31 +52,19 @@
   let editDisplayName = $state('');
   let editAvatarUrl = $state('');
 
-  let notifications = $state<Array<{ id: string; type: string; message: string; created_at: string }>>([]);
-  let hasUnread = $derived(notifications.length > 0);
-
-  async function fetchNotifications() {
-    try {
-      const res = await fetch('/api/notifications', { credentials: 'same-origin' });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.notifications)) {
-          notifications = data.notifications;
-        }
-      }
-    } catch {}
-  }
+  // The bell reads the shared feed; App.svelte owns the polling (QA-06).
+  const notifications = $derived($notificationsFeed);
+  let hasUnread = $derived(notifications.some((n) => !n.read_at));
 
   onMount(() => {
     devDisplayName = localStorage.getItem('devDisplayName') || '';
     devAvatarUrl = localStorage.getItem('devAvatarUrl') || '';
     telemetryPollFreq = localStorage.getItem('telemetryPollFreq') || '3s';
-    fetchNotifications();
-    const notifInterval = setInterval(fetchNotifications, 30000);
-    return () => clearInterval(notifInterval);
   });
 
-  let displayUsername = $derived(devDisplayName || userAccount?.githubUsername || 'collective-dev');
+  // A GitHub handle gets an @; a Google-only account shows its email (QA-03).
+  let displayUsername = $derived(devDisplayName || userAccount?.githubUsername || userAccount?.primaryEmail || 'guest');
+  let displayHandle = $derived(!devDisplayName && userAccount?.githubUsername ? `@${userAccount.githubUsername}` : displayUsername);
   let displayAvatarUrl = $derived(devAvatarUrl || userAccount?.avatarUrl || '');
   let isLoggedIn = $derived(
     Boolean(userAccount?.id && userAccount.tier !== 'demo' && (userAccount.githubUsername || userAccount.primaryEmail))
@@ -295,7 +284,7 @@
       <div class="hidden xl:flex flex-col">
         <div class="flex items-center gap-1.5">
           <span class="font-code-sm text-code-sm text-on-surface font-semibold leading-tight">
-            @{displayUsername}
+            {displayHandle}
           </span>
           <span class="font-label-sm text-[9px] px-1 rounded bg-primary/10 text-primary border border-primary/20 uppercase font-mono">
             {userAccount?.tier || 'guest'}
@@ -406,7 +395,7 @@
                 </div>
               {/if}
               <div class="min-w-0 flex-1">
-                <p class="font-semibold text-xs text-on-surface truncate">@{displayUsername}</p>
+                <p class="font-semibold text-xs text-on-surface truncate">{displayHandle}</p>
                 <p class="font-mono text-[10px] text-outline truncate">{userAccount?.primaryEmail || 'Authenticated'}</p>
               </div>
             </div>
