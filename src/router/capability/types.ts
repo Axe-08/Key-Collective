@@ -3,7 +3,16 @@
  * Capability Filter domain types and contracts.
  */
 
-import { ModelProvider } from "../../types/models";
+import { ModelDef, ModelProvider } from "../../types/models";
+
+/**
+ * Extended ModelDef shape with optional TPM rate limit and modality metadata.
+ * Keeps capability filtering compatible both before and after registry schema updates.
+ */
+export interface TpmAwareModelDef extends ModelDef {
+  readonly tpmLimit?: number;
+  readonly modality?: string;
+}
 
 /**
  * Capability requirements extracted from an incoming request or specified explicitly.
@@ -11,6 +20,10 @@ import { ModelProvider } from "../../types/models";
 export interface CapabilityRequirements {
   /** Minimum context length (prompt + output tokens) in tokens */
   minContextLength?: number;
+  /** Estimated prompt tokens checked against 85% of model tpmLimit */
+  estimatedPromptTokens?: number;
+  /** Requested routing modality (e.g. 'auto', 'chat', 'agent', 'embedding') */
+  modality?: string;
   /** Minimum max output / completion tokens required in tokens */
   maxOutputTokens?: number;
   /** Whether tool / function calling capability is required */
@@ -93,6 +106,8 @@ export function isCapabilityRequirements(value: unknown): value is CapabilityReq
     ("requiresVision" in value && typeof value.requiresVision === "boolean") ||
     ("requiresJsonSchema" in value && typeof value.requiresJsonSchema === "boolean") ||
     ("minContextLength" in value && typeof value.minContextLength === "number") ||
-    ("maxOutputTokens" in value && typeof value.maxOutputTokens === "number")
+    ("maxOutputTokens" in value && typeof value.maxOutputTokens === "number") ||
+    ("estimatedPromptTokens" in value && typeof value.estimatedPromptTokens === "number") ||
+    ("modality" in value && typeof value.modality === "string")
   );
 }
