@@ -24,4 +24,22 @@ describe("buildProviderUrl", () => {
   it("throws a configuration error for an unknown provider instead of guessing a URL", () => {
     expect(() => buildProviderUrl("cerebras")).toThrow(/Unknown provider/);
   });
+
+  it("strips /openai for native Google endpoints (TC-V45-07)", () => {
+    expect(buildProviderUrl("google", ":generateContent", "gemini-2.5-flash")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    );
+    expect(buildProviderUrl("google", ":streamGenerateContent", "gemini-2.5-flash")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent"
+    );
+    expect(buildProviderUrl("gemini", ":embedContent", "text-embedding-004")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent"
+    );
+    expect(buildProviderUrl("google", "/interactions")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/interactions"
+    );
+    expect(buildProviderUrl("google", "decisions")).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/decisions"
+    );
+  });
 });

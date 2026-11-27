@@ -68,8 +68,8 @@ describe("GET /v1/models catalog restriction", () => {
     const registry = new ModelRegistry([...ALL_MODEL_DEFINITIONS]);
     const handler = new ModelRoutesHandler();
 
-    const request = new Request("https://example.com/v1/models/gemini-3.5-flash");
-    const response = handler.handleGetModel(request, "gemini-3.5-flash", registry);
+    const request = new Request("https://example.com/v1/models/gemini-3.8-flash");
+    const response = handler.handleGetModel(request, "gemini-3.8-flash", registry);
 
     expect(response.status).toBe(200);
     const model = (await response.json()) as {
@@ -87,9 +87,9 @@ describe("GET /v1/models catalog restriction", () => {
     expect(typeof model.kc.cu_in_per_1k).toBe("number");
     expect(typeof model.kc.cu_cached_per_1k).toBe("number");
     expect(typeof model.kc.cu_out_per_1k).toBe("number");
-    expect(model.kc.cu_base).toBe(10);
-    expect(model.kc.cu_in_per_1k).toBe(1);
+    expect(model.kc.cu_base).toBe(25);
+    expect(model.kc.cu_in_per_1k).toBe(2);
     expect(model.kc.cu_cached_per_1k).toBe(0);
-    expect(model.kc.cu_out_per_1k).toBe(4);
+    expect(model.kc.cu_out_per_1k).toBe(6);
   });
 });

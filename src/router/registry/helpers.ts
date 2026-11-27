@@ -34,6 +34,10 @@ export function normalizeModelDef(model: ModelDef): ModelDef {
     ...model,
     contextWindow: Math.trunc(model.contextWindow),
     maxOutputTokens: Math.trunc(model.maxOutputTokens),
+    rpmLimit: model.rpmLimit !== undefined ? Math.trunc(model.rpmLimit) : undefined,
+    tpmLimit: model.tpmLimit !== undefined ? Math.trunc(model.tpmLimit) : undefined,
+    rpdLimit: model.rpdLimit !== undefined ? Math.trunc(model.rpdLimit) : undefined,
+    modality: model.modality ?? "chat",
     logicalAliases: (model.logicalAliases ?? []).map((a) => String(a).trim()).filter(Boolean),
     isActive: model.isActive ?? true,
   };

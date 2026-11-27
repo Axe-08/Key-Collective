@@ -226,7 +226,7 @@ describe("T-2.3.2: OpenAI-Compatible Tool-Call Response Round-Trip", () => {
       id: "chatcmpl-upstream-gemini-abc",
       object: "chat.completion",
       created: 1720002000,
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       choices: [
         {
           index: 0,
@@ -257,7 +257,7 @@ describe("T-2.3.2: OpenAI-Compatible Tool-Call Response Round-Trip", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        model: "gemini-3.5-flash",
+        model: "gemini-3.8-flash",
         messages: [{ role: "user", content: "Compute fib(10) and fact(5)" }],
       }),
     });
@@ -289,7 +289,7 @@ describe("T-2.3.2: OpenAI-Compatible Tool-Call Response Round-Trip", () => {
 
     expect(body.id).toMatch(/^chatcmpl-/);
     expect(body.object).toBe("chat.completion");
-    expect(body.model).toBe("gemini-3.5-flash");
+    expect(body.model).toBe("gemini-3.8-flash");
 
     // Choices preserved with tool_calls and finish_reason
     expect(body.choices).toHaveLength(1);

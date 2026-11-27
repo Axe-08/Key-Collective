@@ -4,17 +4,16 @@
  * (cuBase + cuInPer1k + cuOutPer1k); Credit Units are the only price unit.
  */
 
-import { ModelDef } from "../../types/models";
 import { compareByCuWeight } from "../registry/helpers";
-import { ModelSortStrategy } from "./types";
+import { ModelSortStrategy, TpmAwareModelDef } from "./types";
 
 /**
  * Sorts candidate models by the chosen strategy.
  */
-export function sortCandidates(
-  candidates: ModelDef[],
+export function sortCandidates<T extends TpmAwareModelDef>(
+  candidates: T[],
   strategy: ModelSortStrategy
-): ModelDef[] {
+): T[] {
   const result = [...candidates];
   switch (strategy) {
     case "cost-asc":
