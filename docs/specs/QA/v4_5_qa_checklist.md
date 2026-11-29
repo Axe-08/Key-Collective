@@ -18,7 +18,7 @@
   ```
   *Verify zero unhandled exceptions, zero `D1_ERROR`, and zero `KeyDecryptionError` throughout QA.*
 
-- [ ] **0.2. D1 Migrations (`0026`–`0028`) Applied on `--env dev`:**
+- [x] **0.2. D1 Migrations (`0026`–`0028`) Applied on `--env dev`:**
   ```bash
   npx wrangler d1 migrations apply key-collective-d1-dev --env dev --remote
   ```
@@ -26,6 +26,7 @@
   ```bash
   npx wrangler d1 execute key-collective-d1-dev --env dev --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('interaction_affinity','quota_clusters','quota_cluster_members');"
   ```
+  *(Verified via `npx wrangler d1 migrations apply key-collective-d1-dev --env dev --remote`: "No migrations to apply!".)*
 
 - [x] **0.3. Local Quality Gate & Automated v4.5 Smoke Script:**
   ```bash
@@ -93,6 +94,6 @@
 
 ## 6. ADR-006 Clustering & Console / Admin UI Verification
 
-- [ ] **6.1. Admin Clusters Endpoint & Tab:** `GET /api/admin/clusters` returns `clusters` from D1; Admin UI **Clusters** tab (`ClustersView.svelte`) renders `clusterId`, `clusterSize`, `sharedRpmCap`, and member badges.
+- [x] **6.1. Admin Clusters Endpoint & Tab:** `GET /api/admin/clusters` returns `clusters` from D1; Admin UI **Clusters** tab (`ClustersView.svelte`) renders `clusterId`, `clusterSize`, `sharedRpmCap`, and member badges. *(Verified `GET /api/admin/clusters` HTTP 200 and single `ClustersView` card on `admin-dev` with 0 console/network errors; empty `{"clusters":[]}` until co-tripping occurs.)*
 - [ ] **6.2. User Key Vault Cluster Notice:** `GET /api/keys` returns `quota_cluster_id` & `cluster_size` for clustered keys; `KeysView.svelte` renders `Shared Project (1/N credit)`.
-- [ ] **6.3. API Docs & Pricing UI:** `PricingTable.svelte` shows modality badges (`chat`, `embed`, `decision`, `stt`, `tts`, `live`) and RPM/RPD limits; `generators.ts` renders snippets for native GenAI, Interactions, Embeddings, Decisions, Audio, and Live WS.
+- [x] **6.3. API Docs & Pricing UI:** `PricingTable.svelte` shows modality badges (`chat`, `embed`, `decision`, `stt`, `tts`, `live`) and RPM/RPD limits; `generators.ts` renders snippets for native GenAI, Interactions, Embeddings, Decisions, Audio, and Live WS. *(Verified on `console-dev` `assets/index-CsR2vhv7.js` with 0 `TypeError`s / 0 console errors.)*
