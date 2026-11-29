@@ -152,7 +152,11 @@
 
   onMount(() => {
     loadAdminData();
-    const interval = setInterval(loadAdminData, 15000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadAdminData();
+      }
+    }, 15000);
     return () => clearInterval(interval);
   });
 

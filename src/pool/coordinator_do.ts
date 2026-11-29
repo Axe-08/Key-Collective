@@ -147,6 +147,7 @@ interface SqlStorageLike {
 }
 
 const ALARM_INTERVAL_MS = 60_000;
+const IDLE_ALARM_INTERVAL_MS = 60 * 60_000;
 const RECONCILE_INTERVAL_MS = 5 * 60_000;
 const SETTLED_LEASE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -1505,6 +1506,11 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       );
     }
 
+    if (this.getMeta("alarm_idle") === "1" && typeof this.ctx.storage?.setAlarm === "function") {
+      this.setMeta("alarm_idle", "0");
+      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+    }
+
     return {
       leaseId,
       keyId: chosen.key_id,
@@ -1643,6 +1649,11 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       leaseModel,
       now
     );
+
+    if (this.getMeta("alarm_idle") === "1" && typeof this.ctx.storage?.setAlarm === "function") {
+      this.setMeta("alarm_idle", "0");
+      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+    }
 
     return {
       leaseId,
@@ -2745,42 +2756,61 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           updatedAt: now,
         })
       );
+
+      // Expire ROTATING project hashes into TOMBSTONED hourly to avoid idle 60s D1 writes (WP-5.11 T-5.11.3)
+      if (this.env?.DB && typeof this.env.DB.prepare === "function") {
+        await this.env.DB.prepare(
+          `UPDATE project_hash_registry
+              SET state = 'TOMBSTONED',
+                  tombstone_until = rotating_until + ?,
+                  updated_at = ?
+            WHERE state = 'ROTATING'
+              AND rotating_until IS NOT NULL
+              AND rotating_until <= ?`
+        )
+          .bind(14 * 86_400_000, now, now)
+          .run()
+          .catch((err: unknown) => {
+            this.log("alarm").error("project_hash_tombstone_failed", { error: err });
+          });
+      }
     }
 
     await this.pushBandIfDirty();
 
-    // Expire ROTATING project hashes into TOMBSTONED after 30 minutes (WP-5.11 T-5.11.3)
-    if (this.env?.DB && typeof this.env.DB.prepare === "function") {
-      await this.env.DB.prepare(
-        `UPDATE project_hash_registry
-            SET state = 'TOMBSTONED',
-                tombstone_until = rotating_until + ?,
-                updated_at = ?
-          WHERE state = 'ROTATING'
-            AND rotating_until IS NOT NULL
-            AND rotating_until <= ?`
-      )
-        .bind(14 * 86_400_000, now, now)
-        .run()
-        .catch((err: unknown) => {
-          // Idempotent: the next alarm runs the same UPDATE again.
-          this.log("alarm").error("project_hash_tombstone_failed", { error: err });
-        });
-    }
+    // Reconcile against D1 every 5 minutes when active (or hourly when idle)
+    const recentLeaseCount = Number(
+      sql
+        .exec("SELECT COUNT(*) AS c FROM leases WHERE created_at >= ?", now - 5 * 60_000)
+        .toArray()[0]?.c ?? 0
+    );
+    const activeCooldownCount = Number(
+      sql
+        .exec(
+          "SELECT COUNT(*) AS c FROM keys WHERE status IN ('COOLDOWN', 'OBSERVATION') OR (cooldown_until IS NOT NULL AND cooldown_until > ?)",
+          now
+        )
+        .toArray()[0]?.c ?? 0
+    );
+    const activeBrakesCount = Number(
+      sql.exec("SELECT COUNT(*) AS c FROM brakes WHERE until > ?", now).toArray()[0]?.c ?? 0
+    );
+    const isIdle = recentLeaseCount === 0 && activeCooldownCount === 0 && activeBrakesCount === 0;
 
-    // Reconcile against D1 every 5 minutes when a D1 binding and provider are present
     const lastReconcile = Number(this.getMeta("last_reconcile_ms") ?? "0");
     const knownProvider = this.getMeta("provider");
+    const reconcileInterval = isIdle ? IDLE_ALARM_INTERVAL_MS : RECONCILE_INTERVAL_MS;
     if (
       this.env?.DB &&
       knownProvider &&
-      now - lastReconcile >= RECONCILE_INTERVAL_MS
+      now - lastReconcile >= reconcileInterval
     ) {
       await this.reconcile(knownProvider);
     }
 
     if (typeof this.ctx.storage?.setAlarm === "function") {
-      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+      this.setMeta("alarm_idle", isIdle ? "1" : "0");
+      await this.ctx.storage.setAlarm(now + (isIdle ? IDLE_ALARM_INTERVAL_MS : ALARM_INTERVAL_MS));
     }
   }
 
