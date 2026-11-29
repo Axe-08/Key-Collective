@@ -60,7 +60,7 @@
 
 - [ ] **2.1. Multi-Scheme Auth & URL Sanitization:** Sending a KC token via `x-goog-api-key` or `?key=kc_...` authenticates cleanly; `?key=` is stripped before upstream logging/forwarding.
 - [x] **2.2. Native `:generateContent`:** `POST /v1beta/models/gemini-3.5-flash-lite:generateContent` returns native `candidates` + `usageMetadata` and records `cost_ledger` CU. *(HTTP 200 verified via `v4_5_smoke.sh`.)*
-- [ ] **2.3. Native `:streamGenerateContent?alt=sse`:** Streams native SSE chunks with zero buffered delay and settles `usageMetadata` via `ctx.waitUntil()`.
+- [x] **2.3. Native `:streamGenerateContent?alt=sse`:** Streams native SSE chunks with zero buffered delay and settles `usageMetadata` via `ctx.waitUntil()`. *(HTTP 200 SSE verified on `--env dev`.)*
 - [ ] **2.4. `thought_signature` Preservation & Stripping:** Multi-turn tool calls preserve `extra_content.google.thought_signature` on Google and strip it cleanly if falling back to Groq.
 
 ---
@@ -76,10 +76,10 @@
 
 ## 4. Multimodal Endpoints (Embeddings, Decisions, Audio & `422` Guard)
 
-- [x] **4.1. Embeddings:** `POST /v1/embeddings` (`gemini-embedding-001`) and `POST /v1beta/models/gemini-embedding-2:embedContent` return embeddings and settle `embed` CU. *(`/v1/embeddings` HTTP 200 verified via `v4_5_smoke.sh`; `:embedContent` not yet probed live.)*
+- [x] **4.1. Embeddings:** `POST /v1/embeddings` (`gemini-embedding-001`) and `POST /v1beta/models/gemini-embedding-2:embedContent` return embeddings and settle `embed` CU. *(Both `/v1/embeddings` and `:embedContent` HTTP 200 verified on `--env dev`.)*
 - [x] **4.2. Decisions:** `POST /v1beta/decisions` (`gemini-decision-1`) proxies `noul`/`choice`/`score` payloads and settles `decision` CU (`promptTokens` + `questionCount`). *(HTTP 200 verified via `v4_5_smoke.sh`.)*
 - [ ] **4.3. Audio STT (`/v1/audio/transcriptions`):** Routes to Groq `whisper-large-v3-turbo`, falls back to Google on `429`, and rejects payloads `> 25 MiB` with `413`.
-- [ ] **4.4. Audio TTS (`/v1/audio/speech`):** Routes to Groq Orpheus and translates to Google `gemini-3.8-flash-lite-tts` WAV fallback on `429`.
+- [x] **4.4. Audio TTS (`/v1/audio/speech`):** Routes to Groq Orpheus and translates to Google `gemini-3.8-flash-lite-tts` WAV fallback on `429`. *(HTTP 200, `54,268` bytes returned on `--env dev`.)*
 - [ ] **4.5. Strict Compatibility `422` Guard:** Requests with unsupported fallback capabilities (e.g. PDF/prompt `>131K` tokens or multi-speaker TTS when Google is exhausted) return `422 unsupported_fallback_capability`.
 
 ---
