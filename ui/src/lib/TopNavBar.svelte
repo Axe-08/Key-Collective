@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import BrandLogo from './BrandLogo.svelte';
   import LinkGithubButton from './LinkGithubButton.svelte';
   import type { PoolStats, CU } from './types';
   import type { UserAccount, UserTier } from '../../../src/contracts/v3_types';
@@ -116,12 +117,12 @@
   <!-- Left Section: Brand & Main Tabs -->
   <div class="flex items-center gap-5">
     <button class="flex items-center gap-2.5 cursor-pointer text-left hover:opacity-80 transition-opacity" onclick={() => handleTabClick('dashboard')}>
-      <div class="w-8 h-8 rounded-lg bg-surface-container-high border border-outline-variant/50 flex items-center justify-center text-primary shadow-inner">
-        <span class="material-symbols-outlined text-primary text-[19px]" data-icon="shield">shield</span>
+      <div class="w-8 h-8 rounded-lg bg-[#0c0e13] border border-primary/30 flex items-center justify-center shadow-inner overflow-hidden">
+        <BrandLogo size={30} />
       </div>
       <div class="flex items-center gap-2">
         <span class="text-headline-sm font-headline-sm font-semibold tracking-tight text-on-surface">Key Collective</span>
-        <span class="text-label-sm font-label-sm px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30 font-mono">v4.0 Commons</span>
+        <span class="text-label-sm font-label-sm px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/30 font-mono">v4.5 Commons</span>
       </div>
     </button>
 
