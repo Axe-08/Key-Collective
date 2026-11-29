@@ -59,6 +59,8 @@ export const APIKeySchema = z.object({
   dispatches_communal: z.number().optional(),
   tenant_id: z.string().optional(),
   is_owner: z.boolean().optional(),
+  quota_cluster_id: z.string().nullable().optional(),
+  cluster_size: z.number().nullable().optional(),
 });
 export type APIKey = z.infer<typeof APIKeySchema>;
 
