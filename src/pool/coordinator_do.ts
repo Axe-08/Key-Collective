@@ -44,7 +44,7 @@ export interface UpsertCoordinatorKeyInput {
   cooldownUntil?: number | null;
   reactivateAt?: number | null;
   rpmLimit?: number;
-  rpdLimit?: number;
+  rpdLimit?: number | null;
   classification?: string | null;
   priorityBoost?: number;
 }
@@ -351,6 +351,9 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     if (!kmsCols.has("rpd_exhausted_until")) {
       sql.exec("ALTER TABLE key_model_stats ADD COLUMN rpd_exhausted_until INTEGER");
     }
+    if (!kmsCols.has("custom_rpd_limit")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN custom_rpd_limit INTEGER");
+    }
     this.schemaInitialized = true;
     return sql;
   }
@@ -608,7 +611,15 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     const status: CoordinatorKeyStatus = input.status ?? "OBSERVATION";
     const rpmLimit = input.rpmLimit ?? (provider === "groq" ? 30 : 15);
-    const rpdLimit = input.rpdLimit ?? (provider === "groq" ? 14400 : 1500);
+    // 0 represents "no aggregate key-level RPD cap (governed per-model)" to stay compatible with NOT NULL SQLite DOs.
+    const rpdLimit =
+      input.rpdLimit === null
+        ? 0
+        : input.rpdLimit !== undefined
+          ? Math.max(0, Math.trunc(input.rpdLimit))
+          : provider === "groq"
+            ? 14400
+            : 1500;
     const currentMinute = Math.floor(now / 60_000);
     const currentDay = new Date(now).toISOString().slice(0, 10);
 
@@ -950,7 +961,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.status IN ('ACTIVE', 'OBSERVATION')
               AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
               AND k.minute_count < k.rpm_limit
-              AND k.day_count < k.rpd_limit
+              AND (k.rpd_limit <= 0 OR k.day_count < k.rpd_limit)
               AND (? IS NULL OR k.provider = ?)
               AND (
                 ? IS NULL OR NOT EXISTS (
@@ -960,6 +971,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                      AND (
                        (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
                        OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                       OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
                      )
                 )
               )
@@ -1077,7 +1089,14 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
               AND k.owner != ?
               AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
               AND k.minute_count < k.rpm_limit
-              AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
+              AND (
+                (k.rpd_limit <= 0 AND k.effective_rpd IS NULL)
+                OR k.day_count < CASE
+                  WHEN k.rpd_limit > 0 AND k.effective_rpd IS NOT NULL THEN MIN(k.rpd_limit, k.effective_rpd)
+                  WHEN k.rpd_limit > 0 THEN k.rpd_limit
+                  ELSE k.effective_rpd
+                END
+              )
               AND (? IS NULL OR k.provider = ?)
               AND (
                 ? IS NULL OR NOT EXISTS (
@@ -1087,6 +1106,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                      AND (
                        (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
                        OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                       OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
                      )
                 )
               )
@@ -1123,7 +1143,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                   AND k.status IN ('ACTIVE', 'OBSERVATION')
                   AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
                   AND k.minute_count < k.rpm_limit
-                  AND k.day_count < k.rpd_limit
+                  AND (k.rpd_limit <= 0 OR k.day_count < k.rpd_limit)
                   AND (? IS NULL OR k.provider = ?)
                   AND (
                     ? IS NULL OR NOT EXISTS (
@@ -1133,6 +1153,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                          AND (
                            (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
                            OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                           OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
                          )
                     )
                   )
@@ -1159,7 +1180,14 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                   AND k.owner != ?
                   AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
                   AND k.minute_count < k.rpm_limit
-                  AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
+                  AND (
+                    (k.rpd_limit <= 0 AND k.effective_rpd IS NULL)
+                    OR k.day_count < CASE
+                      WHEN k.rpd_limit > 0 AND k.effective_rpd IS NOT NULL THEN MIN(k.rpd_limit, k.effective_rpd)
+                      WHEN k.rpd_limit > 0 THEN k.rpd_limit
+                      ELSE k.effective_rpd
+                    END
+                  )
                   AND (? IS NULL OR k.provider = ?)
                   AND (
                     ? IS NULL OR NOT EXISTS (
@@ -1169,6 +1197,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                          AND (
                            (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
                            OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                           OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
                          )
                     )
                   )
@@ -1336,7 +1365,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       const debtBoost = parseInt(cappedBoost.toString(10), 10);
       const classBoost =
         c.classification === "PARASITE" ? 2000 : c.classification === "HERO" ? -1000 : 0;
-      const headroom = c.rpd_limit - c.day_count;
+      const headroom = (c.rpd_limit > 0 ? c.rpd_limit : 14400) - c.day_count;
       return c.priority_boost + debtBoost + classBoost + headroom;
     };
 
@@ -1488,10 +1517,16 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     }
 
     const rpmLimit = Number(row.rpm_limit ?? 0);
-    const rpdLimit = Number(row.rpd_limit ?? 0);
-    const effectiveRpd = row.effective_rpd !== null && row.effective_rpd !== undefined ? Number(row.effective_rpd) : rpdLimit;
-    const minRpd = isOwn ? rpdLimit : Math.min(rpdLimit, effectiveRpd);
-    if (Number(row.minute_count ?? 0) >= rpmLimit || Number(row.day_count ?? 0) >= minRpd) {
+    const rawRpd = Number(row.rpd_limit ?? 0);
+    const effectiveRpd =
+      row.effective_rpd !== null && row.effective_rpd !== undefined ? Number(row.effective_rpd) : null;
+    const dayCap =
+      rawRpd > 0 && effectiveRpd !== null
+        ? Math.min(rawRpd, effectiveRpd)
+        : rawRpd > 0
+          ? rawRpd
+          : effectiveRpd;
+    if (Number(row.minute_count ?? 0) >= rpmLimit || (dayCap !== null && Number(row.day_count ?? 0) >= dayCap)) {
       return null;
     }
 
@@ -1501,7 +1536,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           `SELECT 1 FROM key_model_stats
             WHERE key_id = ? AND model = ?
               AND ((cooldown_until IS NOT NULL AND cooldown_until > ?)
-                OR (rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until > ?))
+                OR (rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until > ?)
+                OR (custom_rpd_limit IS NOT NULL AND dispatches_today >= custom_rpd_limit))
             LIMIT 1`,
           req.keyId,
           requestedModel,
@@ -1831,7 +1867,6 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     const kRow = keyRows[0];
     const catalogRpd = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === model)?.rpdLimit;
-    const dailyLimit = Math.max(1, Number(catalogRpd ?? kRow.rpd_limit ?? 1500));
     let drainState: "OK" | "DRAINED" =
       String(kRow.drain_state ?? "OK") === "DRAINED" ? "DRAINED" : "OK";
     let effectiveRpd: number | null =
@@ -1840,12 +1875,16 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     const modelRows = sql
       .exec(
-        "SELECT dispatches_today, dispatches_communal FROM key_model_stats WHERE key_id = ? AND model = ?",
+        "SELECT dispatches_today, dispatches_communal, custom_rpd_limit FROM key_model_stats WHERE key_id = ? AND model = ?",
         keyId,
         model
       )
       .toArray();
     const mRow = modelRows[0] ?? {};
+    const customModelRpd =
+      typeof mRow.custom_rpd_limit === "number" ? Number(mRow.custom_rpd_limit) : null;
+    const keyRpd = typeof kRow.rpd_limit === "number" && Number(kRow.rpd_limit) > 0 ? Number(kRow.rpd_limit) : null;
+    const dailyLimit = Math.max(1, Number(customModelRpd ?? catalogRpd ?? keyRpd ?? 1500));
     const modelDispatched = Math.max(1, Number(mRow.dispatches_today ?? 1));
     const modelCommunal = Math.max(0, Number(mRow.dispatches_communal ?? 0));
 
@@ -2760,6 +2799,134 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       }
     }
     return {};
+  }
+
+  /**
+   * Returns per-key global RPD cap (null = governed per-model) and per-model usage/overrides.
+   */
+  public getKeyQuotas(keyId: string): {
+    found: boolean;
+    rpdLimit: number | null;
+    dispatchesToday: number;
+    modelStats: Array<{
+      model: string;
+      dispatchesToday: number;
+      cuServed: string;
+      customRpdLimit: number | null;
+      cooldownUntil: number | null;
+      rpdExhaustedUntil: number | null;
+    }>;
+  } {
+    const sql = this.ensureSchema();
+    const keyRows = sql
+      .exec("SELECT rpd_limit, dispatches_today FROM keys WHERE key_id = ?", keyId)
+      .toArray();
+    if (keyRows.length === 0) {
+      return { found: false, rpdLimit: null, dispatchesToday: 0, modelStats: [] };
+    }
+    const rawRpd = Number(keyRows[0].rpd_limit ?? 0);
+    const dispatchesToday = Number(keyRows[0].dispatches_today ?? 0);
+    const mRows = sql
+      .exec(
+        `SELECT model, dispatches_today, cu_served, custom_rpd_limit, cooldown_until, rpd_exhausted_until
+           FROM key_model_stats
+          WHERE key_id = ?`,
+        keyId
+      )
+      .toArray();
+    return {
+      found: true,
+      rpdLimit: rawRpd > 0 ? rawRpd : null,
+      dispatchesToday,
+      modelStats: mRows.map((r) => ({
+        model: String(r.model),
+        dispatchesToday: Number(r.dispatches_today ?? 0),
+        cuServed: String(r.cu_served ?? 0),
+        customRpdLimit:
+          typeof r.custom_rpd_limit === "number" ? Number(r.custom_rpd_limit) : null,
+        cooldownUntil: typeof r.cooldown_until === "number" ? Number(r.cooldown_until) : null,
+        rpdExhaustedUntil:
+          typeof r.rpd_exhausted_until === "number" ? Number(r.rpd_exhausted_until) : null,
+      })),
+    };
+  }
+
+  /**
+   * Updates optional global RPD ceiling and/or per-model custom RPD limits for an owned key.
+   */
+  public updateKeyQuotas(
+    keyId: string,
+    owner: string,
+    patch: { rpdLimit?: number | null; modelLimits?: Record<string, number | null> }
+  ): ReturnType<PoolCoordinatorDO["getKeyQuotas"]> {
+    const sql = this.ensureSchema();
+    const now = this.clock.now();
+    const keyRows = sql.exec("SELECT owner FROM keys WHERE key_id = ?", keyId).toArray();
+    if (keyRows.length === 0 || String(keyRows[0].owner ?? "") !== owner) {
+      return { found: false, rpdLimit: null, dispatchesToday: 0, modelStats: [] };
+    }
+    if (patch.rpdLimit !== undefined) {
+      const storedRpd = patch.rpdLimit === null ? 0 : Math.max(1, Math.trunc(patch.rpdLimit));
+      sql.exec(
+        "UPDATE keys SET rpd_limit = ?, updated_at = ? WHERE key_id = ?",
+        storedRpd,
+        now,
+        keyId
+      );
+    }
+    if (patch.modelLimits) {
+      for (const [model, limit] of Object.entries(patch.modelLimits)) {
+        const storedCustom = limit === null ? null : Math.max(0, Math.trunc(limit));
+        sql.exec(
+          `INSERT INTO key_model_stats (key_id, model, custom_rpd_limit)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key_id, model) DO UPDATE SET
+             custom_rpd_limit = excluded.custom_rpd_limit`,
+          keyId,
+          model,
+          storedCustom
+        );
+      }
+    }
+    return this.getKeyQuotas(keyId);
+  }
+
+  /**
+   * Batch summary of CU served today and custom model RPD overrides for GET /api/keys.
+   */
+  public getKeyCuSummaries(keyIds: string[]): Record<
+    string,
+    { cuServedToday: string; customRpdLimits: Record<string, number> }
+  > {
+    const sql = this.ensureSchema();
+    const out: Record<string, { cuServedToday: string; customRpdLimits: Record<string, number> }> =
+      {};
+    if (keyIds.length === 0) return out;
+    for (const id of keyIds) {
+      out[id] = { cuServedToday: "0", customRpdLimits: {} };
+    }
+    const placeholders = keyIds.map(() => "?").join(", ");
+    const rows = sql
+      .exec(
+        `SELECT key_id, model, cu_served, custom_rpd_limit
+           FROM key_model_stats
+          WHERE key_id IN (${placeholders})`,
+        ...keyIds
+      )
+      .toArray();
+    const sums: Record<string, bigint> = {};
+    for (const r of rows) {
+      const keyId = String(r.key_id);
+      const cu = BigInt(parseInt(String(r.cu_served ?? 0), 10) || 0);
+      sums[keyId] = (sums[keyId] ?? 0n) + cu;
+      if (typeof r.custom_rpd_limit === "number") {
+        out[keyId].customRpdLimits[String(r.model)] = Number(r.custom_rpd_limit);
+      }
+    }
+    for (const [keyId, total] of Object.entries(sums)) {
+      out[keyId].cuServedToday = total.toString(10);
+    }
+    return out;
   }
 
   /**

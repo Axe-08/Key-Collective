@@ -13,6 +13,8 @@ import {
 } from "../../../../storage/repositories/clusters";
 import type { WorkerEnv } from "../../../auth/index";
 import { normaliseKeyStatus, normalisePoolType } from "../../../../contracts/keys";
+import { DEFAULT_MODEL_DEFINITIONS } from "../../../../router/registry/catalog";
+import { computeKeyCuBudget } from "../../../../credits/key_budget";
 import { toEpochMs } from "../../../../utils/time";
 import { Logger } from "../../../../utils/logger";
 
@@ -23,7 +25,7 @@ export interface FormattedKeyItem {
   provider: string;
   label: string;
   rpm_limit: number;
-  rpd_limit: number;
+  rpd_limit: number | null;
   priority: number;
   status: string;
   requests_this_min: number;
@@ -41,6 +43,8 @@ export interface FormattedKeyItem {
   is_owner: boolean;
   quota_cluster_id?: string | null;
   cluster_size?: number | null;
+  cu_today?: string;
+  cu_budget_today?: string;
 }
 
 interface ApiKeyRow {
@@ -129,6 +133,10 @@ export async function handleGetKeys(
   const rows = keyRows || [];
   const keyIds = rows.map((r) => r.id);
   const coordCounterMap = new Map<string, CoordinatorCounterEntry>();
+  const cuSummaryMap = new Map<
+    string,
+    { cuServedToday: string; customRpdLimits: Record<string, number> }
+  >();
 
   const coordinatorNs = env.POOL_COORDINATOR as
     | {
@@ -137,6 +145,11 @@ export async function handleGetKeys(
           getKeysCounterMap?: (
             ids?: string[]
           ) => Promise<Record<string, CoordinatorCounterEntry>>;
+          getKeyCuSummaries?: (
+            ids: string[]
+          ) => Promise<
+            Record<string, { cuServedToday: string; customRpdLimits: Record<string, number> }>
+          >;
         };
       }
     | undefined;
@@ -154,6 +167,12 @@ export async function handleGetKeys(
           const map = await stub.getKeysCounterMap(keyIds);
           for (const [kId, entry] of Object.entries(map)) {
             coordCounterMap.set(kId, entry);
+          }
+        }
+        if (typeof stub.getKeyCuSummaries === "function") {
+          const cuMap = await stub.getKeyCuSummaries(keyIds);
+          for (const [kId, summary] of Object.entries(cuMap)) {
+            cuSummaryMap.set(kId, summary);
           }
         }
       } catch (err) {
@@ -190,6 +209,7 @@ export async function handleGetKeys(
   const formattedKeys: FormattedKeyItem[] = rows.map((row) => {
     const metric = metricsMap.get(row.id);
     const coordEntry = coordCounterMap.get(row.id);
+    const cuSummary = cuSummaryMap.get(row.id);
     const clusterInfo = clusterMap.get(row.id);
     const normStatus = normaliseKeyStatus(row.status, row.community_routing_status);
 
@@ -199,6 +219,13 @@ export async function handleGetKeys(
     const keySuffix = (row.key_suffix || "").slice(-4);
 
     const createdMs = toEpochMs(row.created_at);
+    const normalizedRpdLimit = row.rpd_limit > 0 ? row.rpd_limit : null;
+    const cuBudget = computeKeyCuBudget(
+      DEFAULT_MODEL_DEFINITIONS,
+      row.provider,
+      cuSummary?.customRpdLimits ?? {},
+      normalizedRpdLimit
+    );
 
     const formattedKey: FormattedKeyItem = {
       id: row.id,
@@ -207,7 +234,7 @@ export async function handleGetKeys(
       provider: row.provider === "google" ? "gemini" : row.provider,
       label: row.label,
       rpm_limit: row.rpm_limit,
-      rpd_limit: row.rpd_limit,
+      rpd_limit: normalizedRpdLimit,
       priority: row.priority,
       status: normStatus,
       requests_this_min: 0,
@@ -227,6 +254,8 @@ export async function handleGetKeys(
           : null,
       dispatches_today: coordEntry?.dispatchedToday ?? 0,
       dispatches_communal: coordEntry?.dispatchedCommunal ?? 0,
+      cu_today: cuSummary?.cuServedToday ?? "0",
+      cu_budget_today: cuBudget.totalCuBudget.toString(10),
       ...(clusterInfo && clusterInfo.clusterSize > 1
         ? {
             quota_cluster_id: clusterInfo.clusterId,

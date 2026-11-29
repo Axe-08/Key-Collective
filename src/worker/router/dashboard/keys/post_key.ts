@@ -49,7 +49,7 @@ const SubmitKeySchema = z
     k2: z.literal(true),
     pool_type: z.preprocess((p) => (typeof p === "string" ? p.toUpperCase() : p), z.enum(["PRIVATE", "COMMUNITY"])).default("PRIVATE"),
     rpm_limit: z.number().int().positive().optional(),
-    rpd_limit: z.number().int().positive().optional(),
+    rpd_limit: z.number().int().positive().nullable().optional(),
     priority: z.number().int().optional(),
   })
   .refine((b) => KEY_FORMATS[b.provider].test(b.key), { message: "Key format does not match the provider", path: ["key"] });
@@ -207,7 +207,8 @@ export async function handlePostKeys(
   const keyId = `key_${body.provider}_${now.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   const label = body.label || `${body.provider}-key-${now.toString(36)}`;
   const rpmLimit = body.rpm_limit ?? (body.provider === "groq" ? 30 : 15);
-  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 1000 : 500);
+  const rpdLimit = body.rpd_limit ?? null;
+  const storedRpdLimit = rpdLimit ?? 0;
   const priority = body.priority ?? 0;
   const community = body.pool_type === "COMMUNITY";
   const keyPrefix = rawKey.slice(0, 8);
@@ -235,7 +236,7 @@ export async function handlePostKeys(
       keyPrefix,
       keySuffix,
       rpmLimit,
-      rpdLimit,
+      rpdLimit: storedRpdLimit,
       priority,
       poolType: body.pool_type,
       communityRoutingStatus: community ? "OBSERVATION" : null,
@@ -279,7 +280,7 @@ export async function handlePostKeys(
     label,
     priority,
     rpmLimit,
-    rpdLimit,
+    rpdLimit: storedRpdLimit,
     status: "Healthy",
     poolType: body.pool_type,
   });
@@ -292,7 +293,7 @@ export async function handlePostKeys(
       provider: body.provider,
       observationUntil: now + DAY_MS,
       rpmLimit,
-      rpdLimit,
+      rpdLimit: storedRpdLimit,
     });
   }
 

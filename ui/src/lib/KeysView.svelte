@@ -3,6 +3,8 @@
   import type { APIKey } from './types';
   import RotateKeyModal from './RotateKeyModal.svelte';
   import PoolToggleModal from './PoolToggleModal.svelte';
+  import KeyQuotasModal from './KeyQuotasModal.svelte';
+  import HelpTooltip from './HelpTooltip.svelte';
 
   interface Props {
     keys?: APIKey[];
@@ -24,6 +26,7 @@
   let expandedKeyId = $state<string | null>(null);
   let rotateModalKey = $state<APIKey | null>(null);
   let poolToggleKey = $state<APIKey | null>(null);
+  let quotasModalKey = $state<APIKey | null>(null);
   let nowMs = $state(Date.now());
 
   onMount(() => {
@@ -143,9 +146,25 @@
           <th class="py-2.5 px-3 font-medium">Provider</th>
           <th class="py-2.5 px-3 font-medium">Pool Mode</th>
           <th class="py-2.5 px-3 font-medium">Status</th>
-          <th class="py-2.5 px-3 font-medium">24h Dispatch</th>
+          <th class="py-2.5 px-3 font-medium">
+            <span class="inline-flex items-center gap-1">
+              <span>24h Dispatch (CU)</span>
+              <HelpTooltip
+                label="About 24h Dispatch CU"
+                text="Cumulative Credit Units (CU) served today vs this key's total daily model capacity. Click any key's cell to edit its limits."
+              />
+            </span>
+          </th>
           {#if subTab === 'observation'}
-            <th class="py-2.5 px-3 font-medium">Graduation Countdown</th>
+            <th class="py-2.5 px-3 font-medium">
+              <span class="inline-flex items-center gap-1">
+                <span>Warm-up Countdown</span>
+                <HelpTooltip
+                  label="About Observation warm-up"
+                  text="New community keys run a 24-hour health check (Observation) before full pool sharing."
+                />
+              </span>
+            </th>
           {/if}
           <th class="py-2.5 px-3 font-medium text-right">Actions</th>
         </tr>
@@ -198,7 +217,20 @@
                 {/if}
               </td>
               <td class="py-2.5 px-3 text-on-surface">
-                {k.dispatches_today ?? k.requests_today ?? 0} / {k.rpd_limit ?? '—'}
+                <button
+                  type="button"
+                  data-testid="key-quotas-trigger"
+                  onclick={() => (quotasModalKey = k)}
+                  class="text-left group cursor-pointer hover:text-primary transition-colors"
+                  title="Inspect and edit per-model limits"
+                >
+                  <div class="font-semibold">
+                    {k.cu_today ? BigInt(k.cu_today).toLocaleString() : '0'} / {k.cu_budget_today ? BigInt(k.cu_budget_today).toLocaleString() : '—'} CU
+                  </div>
+                  <div class="text-[10px] text-outline group-hover:text-primary/80">
+                    {k.dispatches_today ?? k.requests_today ?? 0} req{k.rpd_limit ? ` · cap ${k.rpd_limit}` : ''} · Limits ↗
+                  </div>
+                </button>
               </td>
               {#if subTab === 'observation'}
                 <td class="py-2.5 px-3 text-amber-300 font-semibold" data-testid="observation-countdown">
@@ -320,6 +352,17 @@
       currentPoolType={poolToggleKey.pool_type ?? 'COMMUNITY'}
       onClose={() => (poolToggleKey = null)}
       onToggled={() => onRefresh?.()}
+    />
+  {/if}
+
+  <!-- Single-Key Quotas & Model Limits Modal -->
+  {#if quotasModalKey}
+    <KeyQuotasModal
+      isOpen={Boolean(quotasModalKey)}
+      keyId={quotasModalKey.id}
+      keyLabel={quotasModalKey.label}
+      onClose={() => (quotasModalKey = null)}
+      onSaved={() => onRefresh?.()}
     />
   {/if}
 </div>
