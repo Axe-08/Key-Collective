@@ -221,14 +221,15 @@
                   type="button"
                   data-testid="key-quotas-trigger"
                   onclick={() => (quotasModalKey = k)}
-                  class="text-left group cursor-pointer hover:text-primary transition-colors"
-                  title="Inspect and edit per-model limits"
+                  class="text-left group cursor-pointer px-2 py-1 -mx-2 -my-1 rounded-md border border-transparent hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                  title="Open per-model RPM & daily limits"
                 >
-                  <div class="font-semibold">
-                    {k.cu_today ? BigInt(k.cu_today).toLocaleString() : '0'} / {k.cu_budget_today ? BigInt(k.cu_budget_today).toLocaleString() : '—'} CU
+                  <div class="font-semibold inline-flex items-center gap-1.5 tabular-nums group-hover:text-primary transition-colors">
+                    <span>{k.cu_today ? BigInt(k.cu_today).toLocaleString() : '0'} / {k.cu_budget_today ? BigInt(k.cu_budget_today).toLocaleString() : '—'} CU</span>
+                    <span class="material-symbols-outlined text-[14px] text-outline group-hover:text-primary" aria-hidden="true">open_in_new</span>
                   </div>
-                  <div class="text-[10px] text-outline group-hover:text-primary/80">
-                    {k.dispatches_today ?? k.requests_today ?? 0} req{k.rpd_limit ? ` · cap ${k.rpd_limit}` : ''} · Limits ↗
+                  <div class="text-[10px] text-outline tabular-nums">
+                    {k.dispatches_today ?? k.requests_today ?? 0} req{k.rpd_limit ? ` · cap ${k.rpd_limit}` : ''}
                   </div>
                 </button>
               </td>
