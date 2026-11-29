@@ -69,7 +69,7 @@
   <div class="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-outline-variant/20">
     <div>
       <div class="flex items-center gap-2 mb-1">
-        <span class="text-xs uppercase tracking-wider text-primary">Telemetry &amp; Accounting</span>
+        <span class="text-xs text-primary font-medium">Telemetry &amp; Accounting</span>
         <span class="px-1.5 py-0.5 rounded text-[10px] bg-primary/10 border border-primary/30 text-primary">
           Integer CU Rollups
         </span>

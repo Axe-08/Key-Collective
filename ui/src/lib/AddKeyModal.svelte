@@ -159,7 +159,7 @@
           label: keyName,
           key: trimmedKey,
           rpm_limit: Number(rpmLimit) || 15,
-          rpd_limit: Number(rpdLimit) || 1500,
+          rpd_limit: String(rpdLimit).trim() === '' ? null : Number(rpdLimit) || null,
           priority: Number(priority) || 0,
           pool_type: selectedPoolType,
           k1: attestK1,

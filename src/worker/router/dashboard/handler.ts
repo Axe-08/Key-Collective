@@ -19,6 +19,8 @@ import { Logger } from "../../../utils/logger";
 import {
   handleDeleteKey,
   handleGetKeys,
+  handleGetKeyQuotas,
+  handlePatchKeyQuotas,
   handlePoolMode,
   handlePostKeys,
   handleRotateKeySecret,
@@ -402,6 +404,14 @@ export class DashboardRouter {
     // 1. GET /api/keys
     if (method === "GET" && pathname === "/api/keys") {
       return handleGetKeys(env, tenantId);
+    }
+
+    // 1.1 GET / PATCH /api/keys/:id/quotas (v4.6 per-key & per-model limits)
+    if (method === "GET" && /^\/api\/keys\/[^/]+\/quotas$/.test(pathname)) {
+      return handleGetKeyQuotas(pathname, env, tenantId);
+    }
+    if (method === "PATCH" && /^\/api\/keys\/[^/]+\/quotas$/.test(pathname)) {
+      return handlePatchKeyQuotas(pathname, request, env, tenantId);
     }
 
     // 2. POST /api/keys

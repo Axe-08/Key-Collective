@@ -43,7 +43,7 @@ export const APIKeySchema = z.object({
   provider: ProviderSchema,
   label: z.string(),
   rpm_limit: z.number(),
-  rpd_limit: z.number(),
+  rpd_limit: z.number().nullable(),
   priority: z.number(),
   status: KeyStatusSchema,
   requests_this_min: z.number().optional(),
@@ -61,6 +61,8 @@ export const APIKeySchema = z.object({
   is_owner: z.boolean().optional(),
   quota_cluster_id: z.string().nullable().optional(),
   cluster_size: z.number().nullable().optional(),
+  cu_today: z.string().optional(),
+  cu_budget_today: z.string().optional(),
 });
 export type APIKey = z.infer<typeof APIKeySchema>;
 
@@ -71,6 +73,32 @@ export type KeysListResponse = z.infer<typeof KeysListResponseSchema>;
 // POST /api/keys (create), and general "single key" shape
 export const KeyResponseSchema = APIKeySchema;
 export type KeyResponse = z.infer<typeof KeyResponseSchema>;
+
+export const KeyModelQuotaSchema = z.object({
+  model: z.string(),
+  modality: z.string(),
+  dispatches_today: z.number(),
+  cu_served: z.string(),
+  catalog_rpd_limit: z.number(),
+  custom_rpd_limit: z.number().nullable(),
+  effective_rpd_limit: z.number(),
+  cu_base: z.string(),
+  cu_budget: z.string(),
+  cooldown_until: z.number().nullable(),
+  rpd_exhausted_until: z.number().nullable(),
+});
+export type KeyModelQuota = z.infer<typeof KeyModelQuotaSchema>;
+
+export const KeyQuotasResponseSchema = z.object({
+  key_id: z.string(),
+  provider: ProviderSchema,
+  rpd_limit: z.number().nullable(),
+  dispatches_today: z.number(),
+  cu_today: z.string(),
+  cu_budget_today: z.string(),
+  models: z.array(KeyModelQuotaSchema),
+});
+export type KeyQuotasResponse = z.infer<typeof KeyQuotasResponseSchema>;
 
 // POST /api/keys/:id/test
 export const KeyTestResponseSchema = z.object({

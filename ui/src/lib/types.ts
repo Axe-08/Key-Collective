@@ -23,7 +23,7 @@ export interface APIKey {
   provider: Provider;
   label: string;
   rpm_limit: number;
-  rpd_limit: number;
+  rpd_limit: number | null;
   priority: number;
   status: KeyStatus;
   requests_this_min?: number;
@@ -44,6 +44,8 @@ export interface APIKey {
   communal_share_pct?: number;
   quota_cluster_id?: string | null;
   cluster_size?: number | null;
+  cu_today?: string;
+  cu_budget_today?: string;
 }
 
 export interface RequestLog {
@@ -79,7 +81,7 @@ export interface CreateKeyPayload {
   label: string;
   key: string;
   rpm_limit: number;
-  rpd_limit: number;
+  rpd_limit: number | null;
   priority: number;
   pool_type: PoolType;
   k1: boolean;
