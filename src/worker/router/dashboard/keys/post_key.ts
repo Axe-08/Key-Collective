@@ -48,7 +48,7 @@ const SubmitKeySchema = z
     k1: z.literal(true),
     k2: z.literal(true),
     pool_type: z.preprocess((p) => (typeof p === "string" ? p.toUpperCase() : p), z.enum(["PRIVATE", "COMMUNITY"])).default("PRIVATE"),
-    rpm_limit: z.number().int().positive().optional(),
+    rpm_limit: z.number().int().positive().nullable().optional(),
     rpd_limit: z.number().int().positive().nullable().optional(),
     priority: z.number().int().optional(),
   })
@@ -206,7 +206,8 @@ export async function handlePostKeys(
   const { ciphertextB64, nonceB64 } = await encrypt(rawKey, tenantKey);
   const keyId = `key_${body.provider}_${now.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   const label = body.label || `${body.provider}-key-${now.toString(36)}`;
-  const rpmLimit = body.rpm_limit ?? (body.provider === "groq" ? 30 : 15);
+  const rpmLimit = body.rpm_limit ?? null;
+  const storedRpmLimit = rpmLimit ?? 0;
   const rpdLimit = body.rpd_limit ?? null;
   const storedRpdLimit = rpdLimit ?? 0;
   const priority = body.priority ?? 0;
@@ -235,7 +236,7 @@ export async function handlePostKeys(
       nonceB64,
       keyPrefix,
       keySuffix,
-      rpmLimit,
+      rpmLimit: storedRpmLimit,
       rpdLimit: storedRpdLimit,
       priority,
       poolType: body.pool_type,
@@ -279,7 +280,7 @@ export async function handlePostKeys(
     nonce: nonceB64,
     label,
     priority,
-    rpmLimit,
+    rpmLimit: storedRpmLimit,
     rpdLimit: storedRpdLimit,
     status: "Healthy",
     poolType: body.pool_type,
@@ -292,7 +293,7 @@ export async function handlePostKeys(
       owner: tenantId,
       provider: body.provider,
       observationUntil: now + DAY_MS,
-      rpmLimit,
+      rpmLimit: storedRpmLimit,
       rpdLimit: storedRpdLimit,
     });
   }

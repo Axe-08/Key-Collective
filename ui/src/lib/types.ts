@@ -22,7 +22,7 @@ export interface APIKey {
   key_suffix: string;
   provider: Provider;
   label: string;
-  rpm_limit: number;
+  rpm_limit: number | null;
   rpd_limit: number | null;
   priority: number;
   status: KeyStatus;
@@ -80,7 +80,7 @@ export interface CreateKeyPayload {
   provider: Provider;
   label: string;
   key: string;
-  rpm_limit: number;
+  rpm_limit: number | null;
   rpd_limit: number | null;
   priority: number;
   pool_type: PoolType;

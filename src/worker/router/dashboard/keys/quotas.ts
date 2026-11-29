@@ -15,38 +15,39 @@ import { Logger } from "../../../../utils/logger";
 const PatchKeyQuotasSchema = z.object({
   rpd_limit: z.number().int().positive().nullable().optional(),
   model_limits: z.record(z.string(), z.number().int().min(0).nullable()).optional(),
+  model_rpm_limits: z.record(z.string(), z.number().int().min(0).nullable()).optional(),
 });
+
+interface CoordinatorModelStat {
+  model: string;
+  dispatchesToday: number;
+  cuServed: string;
+  customRpmLimit: number | null;
+  customRpdLimit: number | null;
+  cooldownUntil: number | null;
+  rpdExhaustedUntil: number | null;
+}
 
 interface CoordinatorQuotaStub {
   getKeyQuotas?: (keyId: string) => Promise<{
     found: boolean;
     rpdLimit: number | null;
     dispatchesToday: number;
-    modelStats: Array<{
-      model: string;
-      dispatchesToday: number;
-      cuServed: string;
-      customRpdLimit: number | null;
-      cooldownUntil: number | null;
-      rpdExhaustedUntil: number | null;
-    }>;
+    modelStats: CoordinatorModelStat[];
   }>;
   updateKeyQuotas?: (
     keyId: string,
     owner: string,
-    patch: { rpdLimit?: number | null; modelLimits?: Record<string, number | null> }
+    patch: {
+      rpdLimit?: number | null;
+      modelLimits?: Record<string, number | null>;
+      modelRpmLimits?: Record<string, number | null>;
+    }
   ) => Promise<{
     found: boolean;
     rpdLimit: number | null;
     dispatchesToday: number;
-    modelStats: Array<{
-      model: string;
-      dispatchesToday: number;
-      cuServed: string;
-      customRpdLimit: number | null;
-      cooldownUntil: number | null;
-      rpdExhaustedUntil: number | null;
-    }>;
+    modelStats: CoordinatorModelStat[];
   }>;
   upsertKey?: (req: {
     keyId: string;
@@ -79,23 +80,26 @@ function buildQuotasResponse(
   provider: string,
   rpdLimit: number | null,
   dispatchesToday: number,
-  modelStats: Array<{
-    model: string;
-    dispatchesToday: number;
-    cuServed: string;
-    customRpdLimit: number | null;
-    cooldownUntil: number | null;
-    rpdExhaustedUntil: number | null;
-  }>
+  modelStats: CoordinatorModelStat[]
 ) {
   const statsByModel = new Map(modelStats.map((s) => [s.model, s]));
   const customLimits: Record<string, number | null> = {};
+  const customRpmLimits: Record<string, number | null> = {};
   for (const s of modelStats) {
     if (s.customRpdLimit !== null) {
       customLimits[s.model] = s.customRpdLimit;
     }
+    if (s.customRpmLimit !== null) {
+      customRpmLimits[s.model] = s.customRpmLimit;
+    }
   }
-  const budget = computeKeyCuBudget(DEFAULT_MODEL_DEFINITIONS, provider, customLimits, rpdLimit);
+  const budget = computeKeyCuBudget(
+    DEFAULT_MODEL_DEFINITIONS,
+    provider,
+    customLimits,
+    rpdLimit,
+    customRpmLimits
+  );
 
   let cuToday = 0n;
   for (const s of modelStats) {
@@ -116,6 +120,9 @@ function buildQuotasResponse(
         modality: entry.modality,
         dispatches_today: stat?.dispatchesToday ?? 0,
         cu_served: stat?.cuServed ?? "0",
+        catalog_rpm_limit: entry.catalogRpmLimit,
+        custom_rpm_limit: entry.customRpmLimit,
+        effective_rpm_limit: entry.effectiveRpmLimit,
         catalog_rpd_limit: entry.catalogRpdLimit,
         custom_rpd_limit: entry.customRpdLimit,
         effective_rpd_limit: entry.effectiveRpdLimit,
@@ -212,13 +219,15 @@ export async function handlePatchKeyQuotas(
       (m) => m.isActive && canonicalCatalogProvider(m.provider) === canonProv
     ).map((m) => m.id)
   );
-  if (parsed.data.model_limits) {
-    for (const modelId of Object.keys(parsed.data.model_limits)) {
-      if (!validModels.has(modelId)) {
-        return Response.json(
-          { error: "unknown_model_for_provider", model: modelId },
-          { status: 400 }
-        );
+  for (const limitsMap of [parsed.data.model_limits, parsed.data.model_rpm_limits]) {
+    if (limitsMap) {
+      for (const modelId of Object.keys(limitsMap)) {
+        if (!validModels.has(modelId)) {
+          return Response.json(
+            { error: "unknown_model_for_provider", model: modelId },
+            { status: 400 }
+          );
+        }
       }
     }
   }
@@ -249,6 +258,7 @@ export async function handlePatchKeyQuotas(
       const updated = await stub.updateKeyQuotas(keyId, meta.tenant_id, {
         rpdLimit: parsed.data.rpd_limit,
         modelLimits: parsed.data.model_limits,
+        modelRpmLimits: parsed.data.model_rpm_limits,
       });
       if (updated.found) {
         return Response.json(

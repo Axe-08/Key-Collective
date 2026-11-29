@@ -19,6 +19,7 @@
   let data = $state<KeyQuotasResponse | null>(null);
   let globalRpdInput = $state<string>('');
   let modelInputs = $state<Record<string, string>>({});
+  let modelRpmInputs = $state<Record<string, string>>({});
 
   async function loadQuotas() {
     loading = true;
@@ -27,11 +28,14 @@
       const res = await api.getKeyQuotas(keyId);
       data = res;
       globalRpdInput = res.rpd_limit !== null ? String(res.rpd_limit) : '';
-      const next: Record<string, string> = {};
+      const nextRpd: Record<string, string> = {};
+      const nextRpm: Record<string, string> = {};
       for (const m of res.models) {
-        next[m.model] = m.custom_rpd_limit !== null ? String(m.custom_rpd_limit) : '';
+        nextRpd[m.model] = m.custom_rpd_limit !== null ? String(m.custom_rpd_limit) : '';
+        nextRpm[m.model] = m.custom_rpm_limit !== null ? String(m.custom_rpm_limit) : '';
       }
-      modelInputs = next;
+      modelInputs = nextRpd;
+      modelRpmInputs = nextRpm;
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Failed to load key quotas';
     } finally {
@@ -68,6 +72,7 @@
       }
 
       const modelLimits: Record<string, number | null> = {};
+      const modelRpmLimits: Record<string, number | null> = {};
       for (const m of data.models) {
         const raw = String(modelInputs[m.model] ?? '').trim();
         if (raw === '') {
@@ -85,11 +90,29 @@
             modelLimits[m.model] = val;
           }
         }
+
+        const rawRpm = String(modelRpmInputs[m.model] ?? '').trim();
+        if (rawRpm === '') {
+          if (m.custom_rpm_limit !== null) {
+            modelRpmLimits[m.model] = null;
+          }
+        } else {
+          const rpmVal = Number.parseInt(rawRpm, 10);
+          if (!Number.isFinite(rpmVal) || rpmVal < 0) {
+            errorMsg = `Invalid RPM limit for ${m.model}. Use 0 to disable or a positive integer.`;
+            saving = false;
+            return;
+          }
+          if (rpmVal !== m.custom_rpm_limit) {
+            modelRpmLimits[m.model] = rpmVal;
+          }
+        }
       }
 
       const updated = await api.updateKeyQuotas(keyId, {
         rpd_limit: parsedGlobal,
         ...(Object.keys(modelLimits).length > 0 ? { model_limits: modelLimits } : {}),
+        ...(Object.keys(modelRpmLimits).length > 0 ? { model_rpm_limits: modelRpmLimits } : {}),
       });
       data = updated;
       onSaved?.();
@@ -189,7 +212,8 @@
                   <th class="py-2 pr-2 font-medium">Model</th>
                   <th class="py-2 px-2 font-medium">Today</th>
                   <th class="py-2 px-2 font-medium">CU Served</th>
-                  <th class="py-2 pl-2 font-medium text-right">Daily Limit Override</th>
+                  <th class="py-2 px-2 font-medium text-right">RPM Limit</th>
+                  <th class="py-2 pl-2 font-medium text-right">Daily Limit</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-outline-variant/15">
@@ -198,14 +222,25 @@
                     <td class="py-2 pr-2">
                       <div class="font-semibold text-on-surface text-[11px]">{m.model}</div>
                       <div class="text-[10px] text-outline">
-                        {m.modality} · default {m.catalog_rpd_limit.toLocaleString()} RPD · {m.cu_base} CU/req
+                        {m.modality} · {m.catalog_rpm_limit} RPM / {m.catalog_rpd_limit.toLocaleString()} RPD · {m.cu_base} CU/req
                       </div>
                     </td>
-                    <td class="py-2 px-2 text-on-surface">
+                    <td class="py-2 px-2 text-on-surface tabular-nums">
                       {m.dispatches_today.toLocaleString()} / {m.effective_rpd_limit.toLocaleString()}
                     </td>
-                    <td class="py-2 px-2 text-secondary">
+                    <td class="py-2 px-2 text-secondary tabular-nums">
                       {formatCu(m.cu_served)} CU
+                    </td>
+                    <td class="py-2 px-2 text-right">
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        aria-label={`RPM limit for ${m.model}`}
+                        bind:value={modelRpmInputs[m.model]}
+                        placeholder={String(m.catalog_rpm_limit)}
+                        class="w-16 px-2 py-1 rounded bg-surface-container-lowest border border-outline-variant/40 text-right text-[11px] text-on-surface placeholder-outline/60 focus:outline-none focus:border-primary tabular-nums"
+                      />
                     </td>
                     <td class="py-2 pl-2 text-right">
                       <div class="inline-flex items-center gap-1.5">
@@ -216,14 +251,17 @@
                           aria-label={`Daily limit for ${m.model}`}
                           bind:value={modelInputs[m.model]}
                           placeholder={String(m.catalog_rpd_limit)}
-                          class="w-24 px-2 py-1 rounded bg-surface-container-lowest border border-outline-variant/40 text-right text-[11px] text-on-surface placeholder-outline/60 focus:outline-none focus:border-primary"
+                          class="w-20 px-2 py-1 rounded bg-surface-container-lowest border border-outline-variant/40 text-right text-[11px] text-on-surface placeholder-outline/60 focus:outline-none focus:border-primary tabular-nums"
                         />
-                        {#if (modelInputs[m.model] ?? '') !== ''}
+                        {#if String(modelInputs[m.model] ?? '') !== '' || String(modelRpmInputs[m.model] ?? '') !== ''}
                           <button
                             type="button"
-                            onclick={() => (modelInputs[m.model] = '')}
+                            onclick={() => {
+                              modelInputs[m.model] = '';
+                              modelRpmInputs[m.model] = '';
+                            }}
                             class="text-[10px] text-outline hover:text-on-surface cursor-pointer"
-                            title="Reset to catalog default"
+                            title="Reset to catalog defaults"
                           >
                             Reset
                           </button>

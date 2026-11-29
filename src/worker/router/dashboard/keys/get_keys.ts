@@ -24,7 +24,7 @@ export interface FormattedKeyItem {
   key_suffix: string;
   provider: string;
   label: string;
-  rpm_limit: number;
+  rpm_limit: number | null;
   rpd_limit: number | null;
   priority: number;
   status: string;
@@ -233,7 +233,7 @@ export async function handleGetKeys(
       key_suffix: keySuffix,
       provider: row.provider === "google" ? "gemini" : row.provider,
       label: row.label,
-      rpm_limit: row.rpm_limit,
+      rpm_limit: row.rpm_limit > 0 ? row.rpm_limit : null,
       rpd_limit: normalizedRpdLimit,
       priority: row.priority,
       status: normStatus,

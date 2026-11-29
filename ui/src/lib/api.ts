@@ -63,7 +63,11 @@ export const api = {
 
   async updateKeyQuotas(
     id: string,
-    payload: { rpd_limit?: number | null; model_limits?: Record<string, number | null> }
+    payload: {
+      rpd_limit?: number | null;
+      model_limits?: Record<string, number | null>;
+      model_rpm_limits?: Record<string, number | null>;
+    }
   ): Promise<KeyQuotasResponse> {
     const res = await request(KeyQuotasResponseSchema, `/api/keys/${encodeURIComponent(id)}/quotas`, {
       method: 'PATCH',

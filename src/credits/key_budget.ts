@@ -15,6 +15,9 @@ export function canonicalCatalogProvider(provider: string): "google" | "groq" | 
 export interface KeyModelBudgetEntry {
   model: string;
   modality: string;
+  catalogRpmLimit: number;
+  customRpmLimit: number | null;
+  effectiveRpmLimit: number;
   catalogRpdLimit: number;
   customRpdLimit: number | null;
   effectiveRpdLimit: number;
@@ -40,7 +43,8 @@ export function computeKeyCuBudget(
   models: readonly ModelDef[],
   provider: string,
   customLimits: Readonly<Record<string, number | null | undefined>> = {},
-  _globalRpdLimit: number | null = null
+  _globalRpdLimit: number | null = null,
+  customRpmLimits: Readonly<Record<string, number | null | undefined>> = {}
 ): KeyCuBudgetResult {
   const targetProvider = canonicalCatalogProvider(provider);
   let totalCuBudget = 0n;
@@ -50,6 +54,14 @@ export function computeKeyCuBudget(
     if (!m.isActive || canonicalCatalogProvider(m.provider) !== targetProvider) {
       continue;
     }
+    const catalogRpmLimit = Math.max(0, Math.trunc(m.rpmLimit ?? 0));
+    const rawCustomRpm = customRpmLimits[m.id];
+    const customRpmLimit =
+      typeof rawCustomRpm === "number" && Number.isFinite(rawCustomRpm)
+        ? Math.max(0, Math.trunc(rawCustomRpm))
+        : null;
+    const effectiveRpmLimit = customRpmLimit ?? catalogRpmLimit;
+
     const catalogRpdLimit = Math.max(0, Math.trunc(m.rpdLimit ?? 0));
     const rawCustom = customLimits[m.id];
     const customRpdLimit =
@@ -64,6 +76,9 @@ export function computeKeyCuBudget(
     entries.push({
       model: m.id,
       modality: m.modality ?? "chat",
+      catalogRpmLimit,
+      customRpmLimit,
+      effectiveRpmLimit,
       catalogRpdLimit,
       customRpdLimit,
       effectiveRpdLimit,
