@@ -515,12 +515,6 @@
     </section>
   {/if}
 
-  {#if adminTab === 'clusters'}
-    <section class="space-y-4">
-      <ClustersView />
-    </section>
-  {/if}
-
   {#if adminTab === 'audit'}
     <section class="space-y-4">
       <AuditLogView {auditLogs} />

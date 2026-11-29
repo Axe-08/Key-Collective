@@ -16,6 +16,12 @@
     generateCurlSnippet,
     generateTsSnippet,
     generatePySnippet,
+    generateEmbeddingsCurl,
+    generateDecisionsCurl,
+    generateAudioSttCurl,
+    generateAudioTtsCurl,
+    generateLiveWsSnippet,
+    generateInteractionsCurl,
     specToMarkdown,
     type OpenApiDocument,
   } from './api_docs/generators';
@@ -79,8 +85,27 @@
     }
   });
 
-  // Dynamic code snippets
-  const curlSnippet = $derived(generateCurlSnippet(baseUrl, bearerToken, selectedModel, isStreaming));
+  // Dynamic code snippets (modality-aware for v4.5)
+  const selectedModelMeta = $derived(modelsData?.find((m) => m.id === selectedModel));
+  const curlSnippet = $derived(
+    (() => {
+      const mod = selectedModelMeta?.modality ?? 'chat';
+      if (mod === 'embed') return generateEmbeddingsCurl(baseUrl, bearerToken, selectedModel);
+      if (mod === 'decision') return generateDecisionsCurl(baseUrl, bearerToken, selectedModel);
+      if (mod === 'stt') return generateAudioSttCurl(baseUrl, bearerToken, selectedModel);
+      if (mod === 'tts') return generateAudioTtsCurl(baseUrl, bearerToken, selectedModel);
+      if (mod === 'live') return generateLiveWsSnippet(baseUrl, bearerToken, selectedModel);
+      if (mod === 'interactions' || selectedModel.startsWith('antigravity-')) {
+        return generateInteractionsCurl(
+          baseUrl,
+          bearerToken,
+          selectedModel,
+          selectedModel.startsWith('antigravity-')
+        );
+      }
+      return generateCurlSnippet(baseUrl, bearerToken, selectedModel, isStreaming);
+    })()
+  );
   const tsSnippet = $derived(generateTsSnippet(baseUrl, bearerToken, selectedModel, isStreaming));
   const pySnippet = $derived(generatePySnippet(baseUrl, bearerToken, selectedModel, isStreaming));
 
@@ -184,6 +209,10 @@
               return {
                 id: m.id,
                 owned_by: m.owned_by || 'custom',
+                modality: m.modality ?? 'chat',
+                rpm_limit: m.rpm_limit ?? m.kc?.rpm_limit ?? null,
+                tpm_limit: m.tpm_limit ?? m.kc?.tpm_limit ?? null,
+                rpd_limit: m.rpd_limit ?? m.kc?.rpd_limit ?? null,
                 routing_engine: routingEngine,
                 cu_base: Number(m.kc?.cu_base ?? 10),
                 cu_in_per_1k: Number(m.kc?.cu_in_per_1k ?? 1),
@@ -305,6 +334,12 @@
     {activeTab}
     {activeSnippet}
     {availableModels}
+    {copiedSnippet}
+    onBearerTokenChange={(v) => (bearerToken = v)}
+    onSelectedModelChange={(v) => (selectedModel = v)}
+    onStreamingToggle={(v) => (isStreaming = v)}
+    onActiveTabChange={(t) => (activeTab = t)}
+    onCopySnippet={() => copyText(activeSnippet, 'snippet')}
   />
 
   <!-- Core Gateway Endpoints -->

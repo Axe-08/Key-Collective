@@ -80,7 +80,7 @@ if [[ -n "${KC_PROJECT_KEY:-}" ]]; then
   dec_code=$(curl -s -o /tmp/kc_v45_dec.json -w '%{http_code}' -m 30 -X POST \
     "$API/v1beta/decisions" \
     -H "x-goog-api-key: $KC_PROJECT_KEY" -H 'content-type: application/json' \
-    -d '{"model":"gemini-decision-1","prompt":"Is 2+2=4?","questions":[{"id":"q1","type":"noul"}]}')
+    -d '{"model":"gemini-decision-1","input":"2+2 equals 4","questions":{"q1":{"type":"noul","instructions":"Is 2+2=4?"}}}')
   [[ "$dec_code" == 200 || "$dec_code" == 503 ]] \
     && ok "POST /v1beta/decisions reachable (HTTP $dec_code)" \
     || bad "POST /v1beta/decisions" "HTTP $dec_code $(head -c 140 /tmp/kc_v45_dec.json)"
