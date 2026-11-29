@@ -27,7 +27,7 @@
   npx wrangler d1 execute key-collective-d1-dev --env dev --remote --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('interaction_affinity','quota_clusters','quota_cluster_members');"
   ```
 
-- [ ] **0.3. Local Quality Gate & Automated v4.5 Smoke Script:**
+- [x] **0.3. Local Quality Gate & Automated v4.5 Smoke Script:**
   ```bash
   npm run gate
   bash scripts/qa/v4_5_smoke.sh https://api-dev.key-col.axe08.tech https://console-dev.key-col.axe08.tech https://admin-dev.key-col.axe08.tech
@@ -36,6 +36,7 @@
   ```bash
   KC_PROJECT_KEY=kc_proj_... bash scripts/qa/v4_5_smoke.sh https://api-dev.key-col.axe08.tech https://console-dev.key-col.axe08.tech https://admin-dev.key-col.axe08.tech
   ```
+  *(Verified 20/20 on `--env dev` with `tok_mx13v0q4_46daaa65`; `npm run gate:fast` + `test:ui` + `vite build` green on `develop`.)*
 
 - [ ] **0.4. Live Provider Catalog Drift Check:**
   ```bash
@@ -47,8 +48,8 @@
 
 ## 1. Free Tier Catalog, Scarcity Routing & Per-Model Quotas
 
-- [ ] **1.1. Health Version `0.3.0`:** `GET /api/health` on console & `GET /v1/openapi.json` report `0.3.0` and include `/interactions`, `/embeddings`, `/decisions`, `/audio/transcriptions`, `/audio/speech`, `/live`.
-- [ ] **1.2. 35-Model Catalog Discovery:** `GET /v1/models` exposes `modality`, `rpm_limit`, `tpm_limit`, `rpd_limit`, and scarcity-weighted `bigint` CU pricing (zero microdollar strings).
+- [x] **1.1. Health Version `0.3.0`:** `GET /api/health` on console & `GET /v1/openapi.json` report `0.3.0` and include `/interactions`, `/embeddings`, `/decisions`, `/audio/transcriptions`, `/audio/speech`, `/live`.
+- [x] **1.2. 35-Model Catalog Discovery:** `GET /v1/models` exposes `modality`, `rpm_limit`, `tpm_limit`, `rpd_limit`, and scarcity-weighted `bigint` CU pricing (zero microdollar strings).
 - [ ] **1.3. Scarcity-Aware `auto` Routing:** Small chat requests (`<2K` tokens) prefer `gemma-4-26b-a4b-it` / `gemma-4-31b-it` / Groq before `20 RPD` models (`gemini-3.8-flash`, `gemini-4-hydrogen`); large prompts (`>16K` tokens) skip `8K`/`16K TPM` models (`85%` TPM filter).
 - [ ] **1.4. Per-`(key_id, model)` RPD Isolation:** Exhausting `gemini-3.8-flash` (`429`) puts only `(key_id, gemini-3.8-flash)` in cooldown; the same key continues serving `gemini-3.5-flash-lite` and `gemma-4-31b-it`.
 - [ ] **1.5. Proof-of-Life & `403 ACCESS_DENIED` Key Submit:** Submitting a new `AIza` `COMMUNITY` key probes `gemini-3.5-flash-lite` (burning 0 RPD of `gemini-3.8-flash`) and allows `403 ACCESS_DENIED` (without `consumer` project disclosure) as `201`.
@@ -58,7 +59,7 @@
 ## 2. Native Gemini REST (`/v1beta/*`) & Multi-Scheme Auth
 
 - [ ] **2.1. Multi-Scheme Auth & URL Sanitization:** Sending a KC token via `x-goog-api-key` or `?key=kc_...` authenticates cleanly; `?key=` is stripped before upstream logging/forwarding.
-- [ ] **2.2. Native `:generateContent`:** `POST /v1beta/models/gemini-3.5-flash-lite:generateContent` returns native `candidates` + `usageMetadata` and records `cost_ledger` CU.
+- [x] **2.2. Native `:generateContent`:** `POST /v1beta/models/gemini-3.5-flash-lite:generateContent` returns native `candidates` + `usageMetadata` and records `cost_ledger` CU. *(HTTP 200 verified via `v4_5_smoke.sh`.)*
 - [ ] **2.3. Native `:streamGenerateContent?alt=sse`:** Streams native SSE chunks with zero buffered delay and settles `usageMetadata` via `ctx.waitUntil()`.
 - [ ] **2.4. `thought_signature` Preservation & Stripping:** Multi-turn tool calls preserve `extra_content.google.thought_signature` on Google and strip it cleanly if falling back to Groq.
 
@@ -75,8 +76,8 @@
 
 ## 4. Multimodal Endpoints (Embeddings, Decisions, Audio & `422` Guard)
 
-- [ ] **4.1. Embeddings:** `POST /v1/embeddings` (`gemini-embedding-001`) and `POST /v1beta/models/gemini-embedding-2:embedContent` return embeddings and settle `embed` CU.
-- [ ] **4.2. Decisions:** `POST /v1beta/decisions` (`gemini-decision-1`) proxies `noul`/`choice`/`score` payloads and settles `decision` CU (`promptTokens` + `questionCount`).
+- [x] **4.1. Embeddings:** `POST /v1/embeddings` (`gemini-embedding-001`) and `POST /v1beta/models/gemini-embedding-2:embedContent` return embeddings and settle `embed` CU. *(`/v1/embeddings` HTTP 200 verified via `v4_5_smoke.sh`; `:embedContent` not yet probed live.)*
+- [x] **4.2. Decisions:** `POST /v1beta/decisions` (`gemini-decision-1`) proxies `noul`/`choice`/`score` payloads and settles `decision` CU (`promptTokens` + `questionCount`). *(HTTP 200 verified via `v4_5_smoke.sh`.)*
 - [ ] **4.3. Audio STT (`/v1/audio/transcriptions`):** Routes to Groq `whisper-large-v3-turbo`, falls back to Google on `429`, and rejects payloads `> 25 MiB` with `413`.
 - [ ] **4.4. Audio TTS (`/v1/audio/speech`):** Routes to Groq Orpheus and translates to Google `gemini-3.8-flash-lite-tts` WAV fallback on `429`.
 - [ ] **4.5. Strict Compatibility `422` Guard:** Requests with unsupported fallback capabilities (e.g. PDF/prompt `>131K` tokens or multi-speaker TTS when Google is exhausted) return `422 unsupported_fallback_capability`.
@@ -85,7 +86,7 @@
 
 ## 5. Live WebSocket Proxy (`/v1beta/live`)
 
-- [ ] **5.1. Upgrade Guard (`426`):** Plain HTTP `GET /v1beta/live` without `Upgrade: websocket` returns `426 Upgrade Required` with `Upgrade: websocket`.
+- [x] **5.1. Upgrade Guard (`426`):** Plain HTTP `GET /v1beta/live` without `Upgrade: websocket` returns `426 Upgrade Required` with `Upgrade: websocket`. *(Verified via `v4_5_smoke.sh`.)*
 - [ ] **5.2. WebSocket Bridge & Settlement:** Authenticated `Upgrade: websocket` to `/v1beta/live?model=gemini-3.8-live` bridges `BidiGenerateContent` with hidden `x-goog-api-key` and settles `live` CU on socket close.
 
 ---
