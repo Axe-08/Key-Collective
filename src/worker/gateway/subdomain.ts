@@ -114,6 +114,9 @@ export function resolveHostRoute(host: string): HostRouteDecision {
  * Injects CORS headers into a Response if they are not already set.
  */
 export function applyCors(response: Response): Response {
+  if (response.status === 101 || response.webSocket) {
+    return response;
+  }
   if (response.headers.has("access-control-allow-origin")) {
     return response;
   }

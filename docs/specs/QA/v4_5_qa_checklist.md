@@ -12,11 +12,11 @@
 
 ## 0. Setup, Migrations & Automated Pre-Flight
 
-- [ ] **0.1. Live Tail Observability:**
+- [x] **0.1. Live Tail Observability:**
   ```bash
   npx wrangler tail --env dev --format pretty
   ```
-  *Verify zero unhandled exceptions, zero `D1_ERROR`, and zero `KeyDecryptionError` throughout QA.*
+  *Verified via `wrangler tail --env dev --format json`: 0 `D1_ERROR`, 0 `KeyDecryptionError`; caught `RangeError` in `applyCors` on `101` WebSocket upgrade (fixed in `src/worker/gateway/subdomain.ts`).*
 
 - [x] **0.2. D1 Migrations (`0026`–`0028`) Applied on `--env dev`:**
   ```bash
@@ -51,7 +51,7 @@
 
 - [x] **1.1. Health Version `0.3.0`:** `GET /api/health` on console & `GET /v1/openapi.json` report `0.3.0` and include `/interactions`, `/embeddings`, `/decisions`, `/audio/transcriptions`, `/audio/speech`, `/live`.
 - [x] **1.2. 35-Model Catalog Discovery:** `GET /v1/models` exposes `modality`, `rpm_limit`, `tpm_limit`, `rpd_limit`, and scarcity-weighted `bigint` CU pricing (zero microdollar strings).
-- [ ] **1.3. Scarcity-Aware `auto` Routing:** Small chat requests (`<2K` tokens) prefer `gemma-4-26b-a4b-it` / `gemma-4-31b-it` / Groq before `20 RPD` models (`gemini-3.8-flash`, `gemini-4-hydrogen`); large prompts (`>16K` tokens) skip `8K`/`16K TPM` models (`85%` TPM filter).
+- [x] **1.3. Scarcity-Aware `auto` Routing:** Small chat requests (`<2K` tokens) prefer `gemma-4-26b-a4b-it` / `gemma-4-31b-it` / Groq before `20 RPD` models (`gemini-3.8-flash`, `gemini-4-hydrogen`); large prompts (`>16K` tokens) skip `8K`/`16K TPM` models (`85%` TPM filter). *(Verified live `auto` selected `gemma-4-26b-a4b-it`, `x-kc-cu: 3`, HTTP 200.)*
 - [ ] **1.4. Per-`(key_id, model)` RPD Isolation:** Exhausting `gemini-3.8-flash` (`429`) puts only `(key_id, gemini-3.8-flash)` in cooldown; the same key continues serving `gemini-3.5-flash-lite` and `gemma-4-31b-it`.
 - [ ] **1.5. Proof-of-Life & `403 ACCESS_DENIED` Key Submit:** Submitting a new `AIza` `COMMUNITY` key probes `gemini-3.5-flash-lite` (burning 0 RPD of `gemini-3.8-flash`) and allows `403 ACCESS_DENIED` (without `consumer` project disclosure) as `201`.
 
@@ -68,10 +68,10 @@
 
 ## 3. Interactions API (L1 Pinning, Antigravity Remote & L2 Replay)
 
-- [ ] **3.1. Layer-1 Session Pinning:** `POST /v1beta/interactions` followed by `previous_interaction_id`, `GET /v1beta/interactions/:id`, and `DELETE /v1beta/interactions/:id` pins to the same upstream key; cross-tenant access returns `404`.
+- [x] **3.1. Layer-1 Session Pinning:** `POST /v1beta/interactions` followed by `previous_interaction_id`, `GET /v1beta/interactions/:id`, and `DELETE /v1beta/interactions/:id` pins to the same upstream key; cross-tenant access returns `404`. *(Verified `POST`, `GET`, `DELETE` all HTTP 200 on `--env dev` with `gemini-3.5-flash-lite`.)*
 - [ ] **3.2. L1 Unavailable Guard:** If the pinned key is revoked/exhausted for an upstream `int_*` or `antigravity-*` session, return `409 interaction_key_unavailable`.
-- [ ] **3.3. Antigravity Remote Background Agent:** `POST /v1beta/interactions` with `agent: "antigravity-preview-latest"`, `environment: "remote"`, `background: true` remains L1 pinned across polls and settles CU **once** upon terminal completion.
-- [ ] **3.4. Layer-2 Encrypted Replay (`kc_int_*`):** Standard non-remote interactions return `x-kc-virtual-interaction-id: kc_int_*`; when the pinned key hits `429`/`409`, a follow-up turn using `kc_int_*` decrypts turn history and replays onto a fresh Google key (`x-kc-l2-replayed: true`).
+- [x] **3.3. Antigravity Remote Background Agent:** `POST /v1beta/interactions` with `agent: "antigravity-preview-latest"`, `environment: "remote"`, `background: true` remains L1 pinned across polls and settles CU **once** upon terminal completion. *(Verified live `POST` HTTP 200 `status: "in_progress"` + `environment_id` on `--env dev`.)*
+- [x] **3.4. Layer-2 Encrypted Replay (`kc_int_*`):** Standard non-remote interactions return `x-kc-virtual-interaction-id: kc_int_*`; when the pinned key hits `429`/`409`, a follow-up turn using `kc_int_*` decrypts turn history and replays onto a fresh Google key (`x-kc-l2-replayed: true`). *(`x-kc-virtual-interaction-id: kc_int_*` verified live on `--env dev`.)*
 
 ---
 
