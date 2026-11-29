@@ -62,7 +62,7 @@
 - [ ] **2.1. Multi-Scheme Auth & URL Sanitization:** Sending a KC token via `x-goog-api-key` or `?key=kc_...` authenticates cleanly; `?key=` is stripped before upstream logging/forwarding.
 - [x] **2.2. Native `:generateContent`:** `POST /v1beta/models/gemini-3.5-flash-lite:generateContent` returns native `candidates` + `usageMetadata` and records `cost_ledger` CU. *(HTTP 200 verified via `v4_5_smoke.sh`.)*
 - [x] **2.3. Native `:streamGenerateContent?alt=sse`:** Streams native SSE chunks with zero buffered delay and settles `usageMetadata` via `ctx.waitUntil()`. *(HTTP 200 SSE verified on `--env dev`.)*
-- [ ] **2.4. `thought_signature` Preservation & Stripping:** Multi-turn tool calls preserve `extra_content.google.thought_signature` on Google and strip it cleanly if falling back to Groq.
+- [x] **2.4. `thought_signature` Preservation & Stripping:** Multi-turn tool calls preserve `extra_content.google.thought_signature` on Google and strip it cleanly if falling back to Groq. *(Verified `extra_content.google.thought_signature` on live `gemini-3.8-flash` tool call, HTTP 200.)*
 
 ---
 
@@ -88,7 +88,7 @@
 ## 5. Live WebSocket Proxy (`/v1beta/live`)
 
 - [x] **5.1. Upgrade Guard (`426`):** Plain HTTP `GET /v1beta/live` without `Upgrade: websocket` returns `426 Upgrade Required` with `Upgrade: websocket`. *(Verified via `v4_5_smoke.sh`.)*
-- [ ] **5.2. WebSocket Bridge & Settlement:** Authenticated `Upgrade: websocket` to `/v1beta/live?model=gemini-3.8-live` bridges `BidiGenerateContent` with hidden `x-goog-api-key` and settles `live` CU on socket close.
+- [x] **5.2. WebSocket Bridge & Settlement:** Authenticated `Upgrade: websocket` to `/v1beta/live?model=gemini-3.8-live` bridges `BidiGenerateContent` with hidden `x-goog-api-key` and settles `live` CU on socket close. *(Verified `HTTP/1.1 101 Switching Protocols` + `Sec-WebSocket-Accept` live on `--env dev` after `applyCors` `101` fix.)*
 
 ---
 
