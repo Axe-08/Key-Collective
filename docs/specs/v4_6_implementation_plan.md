@@ -14,7 +14,8 @@
 | **WP-4.6.2** | `PoolCoordinatorDO` & `KeyPoolDO` optional `rpd_limit` + `custom_rpd_limit` | `src/pool/coordinator_do.ts`, `src/pool/key_pool_do.ts`, `src/worker/router/dashboard/keys/post_key.ts` |
 | **WP-4.6.3** | Dashboard API routes (`GET` / `PATCH /api/keys/:id/quotas` + `GET /api/keys` CU fields) | `src/worker/router/dashboard/keys/get_keys.ts`, `src/worker/router/dashboard/keys/quotas.ts` (new), `src/worker/router/dashboard/handler.ts` |
 | **WP-4.6.4** | UI: `KeysView.svelte` cumulative CU cell + `KeyQuotasModal.svelte` pop-up + `AddKeyModal.svelte` optional RPD | `ui/src/lib/KeyQuotasModal.svelte` (new), `ui/src/lib/KeysView.svelte`, `ui/src/lib/AddKeyModal.svelte`, `ui/src/lib/api.ts`, `ui/src/lib/types.ts` |
-| **WP-4.6.5** | EDD unit, DO, and Svelte DOM tests | `test/unit/pool/key_model_quotas.test.ts`, `test/unit/worker/key_quotas_routes.test.ts`, `ui/src/lib/KeyQuotasModal.dom.test.ts` |
+| **WP-4.6.5** | Website `unslop` polish + plain-language jargon simplification & tooltips | `ui/src/App.svelte`, `ui/src/lib/*.svelte`, `ui/src/lib/standing/*`, `ui/src/lib/workbench/*` |
+| **WP-4.6.6** | EDD unit, DO, and Svelte DOM tests | `test/unit/pool/key_model_quotas.test.ts`, `test/unit/worker/key_quotas_routes.test.ts`, `ui/src/lib/KeyQuotasModal.dom.test.ts` |
 
 ---
 
@@ -113,7 +114,22 @@
 
 ---
 
-## WP-4.6.5 — Verification & EDD Tests
+## WP-4.6.5 — Website `unslop` Polish & Plain-Language Clarity Pass
+
+1. **Apply the `unslop` skill across `ui/src/`:**
+   - Read `/home/akshit/.gemini/config/skills/unslop/SKILL.md` and audit all Console & Admin views (`Dashboard`, `KeysView`, `PoolView`, `Analytics`, `Workbench`, `ApiDocs`, `Admin`).
+   - Tighten spacing rhythm, color restraint, typography hierarchy, card density, icon consistency, and motion without breaking `check-ui-literals.mjs` or `ui_no_invented_data.test.ts`.
+2. **Jargon Simplification & Tooltips (`HelpTooltip.svelte`):**
+   - Create a lightweight accessible `HelpTooltip.svelte` (`aria-label` + hover/focus popover) and audit overly technical terms:
+     - `Vested Tier` / `Standing Multiplier` → plain-English label (e.g. **Trust Tier** / **Share Bonus**) + tooltip explaining how contributing healthy keys unlocks higher pool limits.
+     - `OBSERVATION` → plain label + tooltip ("24-hour warm-up check on new keys before full community sharing").
+     - `CU` (Credit Units) → tooltip explaining integer capacity units across models.
+     - `Shared Project Cluster` → tooltip explaining why keys from the same Google Cloud project share one rate limit.
+     - `Reciprocal Commons` → simplified copy explaining give-a-key, use-the-pool sharing.
+
+---
+
+## WP-4.6.6 — Verification & EDD Tests
 
 1. **Unit & DO Tests:**
    - `test/unit/pool/key_model_quotas.test.ts`:

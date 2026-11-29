@@ -37,6 +37,9 @@ In **v4.5**, `PoolCoordinatorDO` tracks per-`(key_id, model)` cooldowns and cata
      - Optional **Global Key RPD Limit** input (with clear "Unlimited / Per-model governed" toggle or blank = `null`).
      - Summary header: `cu_used_today / cu_budget_today CU` and `dispatches_today` requests today.
      - Scrollable per-model table for that key's provider (`google` or `groq`): model name, modality badge, `dispatches_today / model_rpd_limit`, `cu_served` (`bigint` CU), cooldown/status pill, and inline editable `custom_rpd_limit` input + "Reset to catalog default" action.
+5. **Website Unslop & Plain-Language Clarity Pass (`unslop`):**
+   - Run a full `unslop` design-polish pass across the Console & Admin UIs (`ui/src/`) to eliminate generic AI-generated visual tells (uneven spacing, cluttered cards, noisy gradients/glows, inconsistent typography/hierarchy, redundant uppercase tracked labels).
+   - **Jargon Simplification & Contextual Tooltips:** Audit all user-facing copy (e.g., `Vested Tier`, `Observation`, `Reciprocal Commons`, `Standing Multiplier`, `CU`, `Quota Cluster`) and either simplify labels into plain English or pair them with concise `?` info tooltips explaining what they mean in 1 sentence for non-specialist users.
 
 ### 2.2 Explicit Non-Goals
 - No floating-point CU math anywhere in backend or UI (`GEMINI.md` invariant).
