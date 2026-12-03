@@ -1,0 +1,67 @@
+name: Bug Report
+description: Report a bug in the Worker gateway, Durable Objects, D1 storage, or Svelte Console UI.
+title: "fix(<area>): "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! Please **never** include real API keys, tokens, or `.dev.vars` values in your report.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Area
+      options:
+        - Edge Proxy (/v1/*, /v1beta/*)
+        - Pool & Durable Objects (KeyPoolDO, PoolCoordinatorDO, TenantQuotaDO)
+        - Auth & Sybil (Sessions, GitHub Link, Turnstile)
+        - Console / Admin UI (Svelte 5)
+        - D1 Migrations / Storage
+        - CI / Build / Tooling
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment
+      options:
+        - Local (wrangler dev / Miniflare)
+        - Dev Staging (*.key-col.axe08.tech / dev)
+        - Production (key-col.axe08.tech)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug, including any error codes or HTTP status codes.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, cURL command, or test case to reproduce the issue.
+      placeholder: |
+        1. Call POST /v1/chat/completions with ...
+        2. Observe HTTP 500 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: input
+    id: trace_id
+    attributes:
+      label: Trace ID / Request ID (optional)
+      description: If the response or logs included a `traceId` or `x-kc-trace-id`, paste it here.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or test output
+      description: Redact any secrets or bearer tokens before pasting.
+      render: text

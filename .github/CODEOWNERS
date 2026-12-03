@@ -1,0 +1,12 @@
+# Default repository maintainer
+* @Axe-08
+
+# Security-critical & invariant-sensitive paths
+/src/crypto/ @Axe-08
+/src/auth/ @Axe-08
+/src/pool/ @Axe-08
+/src/durable_objects/ @Axe-08
+/src/quota/ @Axe-08
+/migrations/ @Axe-08
+/.github/workflows/ @Axe-08
+/wrangler.jsonc @Axe-08
