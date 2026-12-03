@@ -75,6 +75,38 @@ export async function handleGoogleAuth(
 
   if (env.DB && typeof env.DB.prepare === "function") {
     try {
+      // If a stale PENDING_CONSENT row from an earlier auth scheme holds this email
+      // under a different user ID, release its email so the verified Firebase UID can claim it.
+      const existingByEmail = await env.DB.prepare(
+        "SELECT id, registration_status FROM users WHERE email = ? AND id != ? LIMIT 1"
+      )
+        .bind(email, tenantId)
+        .first<{ id: string; registration_status: string }>();
+
+      if (existingByEmail) {
+        if (existingByEmail.registration_status === "PENDING_CONSENT") {
+          await env.DB.prepare(
+            "UPDATE users SET email = NULL WHERE id = ? AND registration_status = 'PENDING_CONSENT'"
+          )
+            .bind(existingByEmail.id)
+            .run();
+        } else {
+          return new Response(
+            JSON.stringify({
+              error: {
+                message: "An active account with this email already exists under another identity",
+                code: "EMAIL_CONFLICT",
+                statusCode: 409,
+              },
+            }),
+            {
+              status: 409,
+              headers: { "content-type": "application/json; charset=utf-8" },
+            }
+          );
+        }
+      }
+
       // 1. Upsert into users table — tier is only ever set on INSERT, never
       // overwritten by a subsequent sign-in. Role is granted or revoked from ADMIN_EMAILS;
       // any other role is left alone.
@@ -103,6 +135,19 @@ export async function handleGoogleAuth(
       ).bind(tenantId).run();
     } catch (err: unknown) {
       console.error("Failed to persist Google sign-in into D1:", err instanceof Error ? err.message : String(err));
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: "Failed to persist user account",
+            code: "AUTH_PERSISTENCE_FAILED",
+            statusCode: 500,
+          },
+        }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        }
+      );
     }
   }
 
