@@ -498,7 +498,8 @@
     <section class="space-y-4">
       <KeysView
         keys={allKeys}
-        onUpdateStatus={handleKeyRoutingStatus}
+        onUpdateRoutingStatus={handleKeyRoutingStatus}
+        onUpdatePoolMode={handleKeyPoolMode}
         onDeleteKey={handleDeleteKey}
       />
     </section>
