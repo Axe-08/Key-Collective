@@ -1,8 +1,8 @@
-# 🔑 Key Collective v4.5 (Multimodal Commons & Developer Platform — Runtime `0.3.0`)
+# 🔑 Key Collective v4.6 (Multimodal Commons & Developer Platform — Runtime `0.3.0`)
 
 [![TypeScript Strict](https://img.shields.io/badge/TypeScript-Strict%20Mode-blue.svg)](https://www.typescriptlang.org/)
 [![Cloudflare Workers & Durable Objects](https://img.shields.io/badge/Cloudflare-Workers%20%26%20Durable%20Objects-orange.svg)](https://developers.cloudflare.com/workers/)
-[![Quality Gate](https://img.shields.io/badge/Quality%20Gate-1199%2F1199%20Passed%20(<10s)-brightgreen.svg)](Makefile)
+[![Quality Gate](https://img.shields.io/badge/Quality%20Gate-1889%2F1889%20Passed-brightgreen.svg)](package.json)
 [![Zero Plaintext Keys](https://img.shields.io/badge/Security-AES--256--GCM%20Web%20Crypto-blueviolet.svg)](src/crypto/)
 
 Key Collective is a **high-throughput, edge-native AI proxy, community capacity exchange, and quota multiplexer** running globally on Cloudflare Workers and Durable Objects. It federates free-tier and provisioned API keys across frontier AI providers (Google Gemini, GroqCloud, SambaNova, Cerebras) into unified, OpenAI-compatible streaming endpoints (`/v1/chat/completions`) with sub-millisecond failover, continuous credit scoring, and zero cross-tenant state leakage.
@@ -36,6 +36,7 @@ Key Collective is a **high-throughput, edge-native AI proxy, community capacity 
   - `SOFT_WARNING` ($0.50 < \text{Debt} / \text{Contributed} \le 1.00$): Multiplier frozen, warning surfaced.
   - `HARD_JAIL` ($\text{Debt} / \text{Contributed} > 1.00$): Clamped to probationary bounds (2 RPM / 50 RPD).
 - **Dedicated Interactive Playground & Developer Workbench:** Full-featured testing bench in the web console (`ui/src/lib/Playground.svelte`) with real-time SSE streaming inspection, latency profiling, dynamic model discovery via `/v1/models`, virtual client API keys, sub-caps, and responsive mobile navigation.
+- **v4.6 Per-Model Key Quotas & Cumulative CU Modal:** Optional global daily cap (`rpd_limit = null` by default), per-`(key_id, model)` RPM/RPD overrides (`GET/PATCH /api/keys/:id/quotas`, including `0` to disable a specific model on a key), a single-key 24h Dispatch CU modal (`KeyQuotasModal.svelte`), and plain-language `HelpTooltip` guidance across the Console.
 - **v4.5 Multimodal Gateway (35 Free Tier Models):**
   - **Native Google GenAI & Interactions:** `/v1beta/models/{model}:generateContent`, `:streamGenerateContent`, and stateful `/v1beta/interactions` (Layer-1 key pinning for `antigravity-preview-latest` `environment: "remote"` + Layer-2 `kc_int_*` encrypted turn-history replay).
   - **Live WebSocket Proxy:** `GET /v1beta/live` (`Upgrade: websocket`) bridging `BidiGenerateContent` and `BidiGenerateMusic` with hidden `x-goog-api-key` injection and disconnect CU settlement.
@@ -118,8 +119,8 @@ The proxy maps logical aliases to canonical models and automatically falls back 
 # Install root and UI dependencies
 make setup
 
-# Run strict typecheck and all 1,199 automated tests in <10s
-make gate
+# Run strict typecheck and all 1,889 automated tests (unit, workers, UI, reachability)
+npm run gate
 ```
 
 ### 3. Local Development
@@ -186,7 +187,10 @@ curl -X POST https://api.key-col.axe08.tech/v1/chat/completions \
 
 ## 🤝 Contributing
 
-We welcome community contributions! Please review [`CONTRIBUTING.md`](CONTRIBUTING.md) for architectural guidelines, coding standards, and our pull request checklist.
+We welcome community contributions!
+- Review [`CONTRIBUTING.md`](CONTRIBUTING.md) for architectural invariants, local setup, and our pull request checklist.
+- Browse [`good first issue`](https://github.com/Axe-08/Key-Collective/labels/good%20first%20issue) and [`help wanted`](https://github.com/Axe-08/Key-Collective/labels/help%20wanted) issues on GitHub.
+- Read our [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) and [`SECURITY.md`](SECURITY.md) (for private vulnerability reporting).
 
 ---
 
