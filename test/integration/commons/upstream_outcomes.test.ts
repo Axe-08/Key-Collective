@@ -213,7 +213,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       name: "Gemini 400 API_KEY_INVALID (live body)",
       provider: "google" as const,
       plaintext: "AIzaSyOutInvalidCommGoogleKey0000000001",
-      model: "gemini-3.5-flash",
+      model: "gemini-3.8-flash",
       clock: Date.UTC(2030, 5, 1, 10, 0, 0),
       status: GEMINI_INVALID_KEY_STATUS,
       body: GEMINI_INVALID_KEY_BODY,
@@ -377,6 +377,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(res1.status).toBeGreaterThanOrEqual(500);
+    await res1.body?.cancel();
 
     const rowCooldown = await env.DB.prepare(
       "SELECT status, status_changed_at FROM api_keys WHERE id = ?"
@@ -422,6 +423,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(res2.status).toBe(200);
+    await res2.body?.cancel();
 
     const rowHealthy = await env.DB.prepare(
       "SELECT status, status_changed_at FROM api_keys WHERE id = ?"
@@ -467,6 +469,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
         }),
       });
       expect(r.status).toBe(502);
+      await r.body?.cancel();
     }
 
     // After 4 failures, breaker must STILL be closed (5th failure opens it)
@@ -484,6 +487,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(r5.status).toBe(502);
+    await r5.body?.cancel();
     expect(groqCallCount).toBe(fifthAttemptCountBefore + 1);
 
     // Now after the 5th consecutive 5xx, breaker is OPEN -> leasePrivate returns null
@@ -521,6 +525,7 @@ describe("Upstream outcomes & settle state transitions (WP-4.3 T-4.3.2)", () => 
       }),
     });
     expect(rProbe.status).toBe(200);
+    await rProbe.body?.cancel();
     expect(privKey.id).toMatch(/^key_/);
   });
 });

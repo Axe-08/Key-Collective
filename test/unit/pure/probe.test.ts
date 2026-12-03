@@ -5,7 +5,7 @@
  * 1. forceErrorGcpProbe sends the key in x-goog-api-key to Translation, then YouTube, and reads
  *    projects/<n> from ErrorInfo.metadata.consumer (fallbacks: containerInfo, project= links).
  * 2. Non-Google providers are not probed.
- * 3. checkProofOfLife makes one minimal call (gemini-3.5-flash-lite / openai/gpt-oss-20b, T-F.3.4)
+ * 3. checkProofOfLife makes one minimal call (gemini-3.5-flash-lite -> gemma-4-26b-a4b-it / openai/gpt-oss-20b, TC-V45-10)
  *    and maps 200 / 429 / 401-403 / Gemini 400 API_KEY_INVALID / 404 model / 5xx-timeout.
  */
 
@@ -163,13 +163,34 @@ describe("forceErrorGcpProbe (T-F.4.1)", () => {
 });
 
 describe("checkProofOfLife", () => {
-  it("sends one minimal Gemini call on gemini-3.5-flash", async () => {
+  it("sends one minimal Gemini call on gemini-3.5-flash-lite (TC-V45-10)", async () => {
     const fetchFn = answer(200, { candidates: [] });
 
     expect(await checkProofOfLife(KEY, "google")).toEqual({ ok: true });
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent");
+    expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
     expect(JSON.parse(String(init.body)).generationConfig.maxOutputTokens).toBe(1);
+  });
+
+  it("falls back to gemma-4-26b-a4b-it when gemini-3.5-flash-lite returns 404 (TC-V45-10)", async () => {
+    const fetchFn = route([
+      [
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        404,
+        { error: { code: 404, message: "models/gemini-3.5-flash-lite is not found", status: "NOT_FOUND" } },
+      ],
+      [
+        "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent",
+        200,
+        { candidates: [] },
+      ],
+    ]);
+
+    expect(await checkProofOfLife(KEY, "google")).toEqual({ ok: true });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(String(fetchFn.mock.calls[1][0])).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent"
+    );
   });
 
   it("sends one minimal Groq call on openai/gpt-oss-20b", async () => {
@@ -209,7 +230,7 @@ describe("checkProofOfLife", () => {
   });
 
   it.each([
-    ["google", 404, { error: { code: 404, message: "models/gemini-3.5-flash is not found", status: "NOT_FOUND" } }],
+    ["google", 404, { error: { code: 404, message: "models/gemini-3.5-flash-lite is not found", status: "NOT_FOUND" } }],
     ["groq", 404, { error: { message: "The model does not exist", type: "invalid_request_error", code: "model_not_found" } }],
     ["groq", 400, { error: { message: "The model has been decommissioned", type: "invalid_request_error", code: "model_decommissioned" } }],
   ])("logs probe_model_unavailable and answers provider_unavailable for %s HTTP %i", async (provider, status, body) => {
@@ -220,7 +241,7 @@ describe("checkProofOfLife", () => {
     expect(await checkProofOfLife(key, provider)).toEqual({ error: "provider_unavailable" });
     const logged = warn.mock.calls.map((c) => String(c[0])).join("\n");
     expect(logged).toContain("probe_model_unavailable");
-    expect(logged).toContain(provider === "groq" ? "openai/gpt-oss-20b" : "gemini-3.5-flash");
+    expect(logged).toContain(provider === "groq" ? "openai/gpt-oss-20b" : "gemini-3.5-flash-lite");
     expect(logged).not.toContain(key);
     warn.mockRestore();
   });

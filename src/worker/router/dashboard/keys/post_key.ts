@@ -48,8 +48,8 @@ const SubmitKeySchema = z
     k1: z.literal(true),
     k2: z.literal(true),
     pool_type: z.preprocess((p) => (typeof p === "string" ? p.toUpperCase() : p), z.enum(["PRIVATE", "COMMUNITY"])).default("PRIVATE"),
-    rpm_limit: z.number().int().positive().optional(),
-    rpd_limit: z.number().int().positive().optional(),
+    rpm_limit: z.number().int().positive().nullable().optional(),
+    rpd_limit: z.number().int().positive().nullable().optional(),
     priority: z.number().int().optional(),
   })
   .refine((b) => KEY_FORMATS[b.provider].test(b.key), { message: "Key format does not match the provider", path: ["key"] });
@@ -126,8 +126,16 @@ export async function handlePostKeys(
   let projectHash: string | null = null;
   let inheritedVestingStartedAt: number | null = null;
   const probe = await forceErrorGcpProbe(rawKey, body.provider);
-  if (probe && "unavailable" in probe && body.pool_type === "COMMUNITY") {
-    return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+  if (probe && "unavailable" in probe) {
+    if (probe.unavailable === "no_project_in_response") {
+      new Logger({ traceId: "key-ingress", tenantId }).warn("gcp_probe_unavailable_fallback", {
+        provider: body.provider,
+        poolType: body.pool_type,
+        reason: probe.unavailable,
+      });
+    } else if (body.pool_type === "COMMUNITY") {
+      return fail(422, "project_unverifiable", `GCP project could not be verified (${probe.unavailable})`);
+    }
   }
   const ANTI_CYCLING_MS = 60 * 60 * 1000;
   let antiCyclingUntil: number | null = null;
@@ -198,8 +206,10 @@ export async function handlePostKeys(
   const { ciphertextB64, nonceB64 } = await encrypt(rawKey, tenantKey);
   const keyId = `key_${body.provider}_${now.toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
   const label = body.label || `${body.provider}-key-${now.toString(36)}`;
-  const rpmLimit = body.rpm_limit ?? (body.provider === "groq" ? 30 : 15);
-  const rpdLimit = body.rpd_limit ?? (body.provider === "groq" ? 14400 : 1500);
+  const rpmLimit = body.rpm_limit ?? null;
+  const storedRpmLimit = rpmLimit ?? 0;
+  const rpdLimit = body.rpd_limit ?? null;
+  const storedRpdLimit = rpdLimit ?? 0;
   const priority = body.priority ?? 0;
   const community = body.pool_type === "COMMUNITY";
   const keyPrefix = rawKey.slice(0, 8);
@@ -226,8 +236,8 @@ export async function handlePostKeys(
       nonceB64,
       keyPrefix,
       keySuffix,
-      rpmLimit,
-      rpdLimit,
+      rpmLimit: storedRpmLimit,
+      rpdLimit: storedRpdLimit,
       priority,
       poolType: body.pool_type,
       communityRoutingStatus: community ? "OBSERVATION" : null,
@@ -270,8 +280,8 @@ export async function handlePostKeys(
     nonce: nonceB64,
     label,
     priority,
-    rpmLimit,
-    rpdLimit,
+    rpmLimit: storedRpmLimit,
+    rpdLimit: storedRpdLimit,
     status: "Healthy",
     poolType: body.pool_type,
   });
@@ -283,8 +293,8 @@ export async function handlePostKeys(
       owner: tenantId,
       provider: body.provider,
       observationUntil: now + DAY_MS,
-      rpmLimit,
-      rpdLimit,
+      rpmLimit: storedRpmLimit,
+      rpdLimit: storedRpdLimit,
     });
   }
 

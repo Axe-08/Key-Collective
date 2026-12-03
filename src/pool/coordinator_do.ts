@@ -23,6 +23,9 @@ import { commonsEnforcement, recordWouldDeny } from "./enforcement";
 import { nextProviderReset } from "../providers/config";
 import { Clock, systemClock } from "../utils/clock";
 import { Logger } from "../utils/logger";
+import { DEFAULT_MODEL_DEFINITIONS } from "../router/registry/catalog";
+import { BUCKET_MS, WINDOW_MS, detectCoTrippingClusters } from "./co_tripping";
+import { ClusterRepository } from "../storage/repositories/clusters";
 import type { WorkerEnv } from "../worker/auth/index";
 
 export type CoordinatorKeyStatus =
@@ -40,8 +43,8 @@ export interface UpsertCoordinatorKeyInput {
   observationUntil?: number | null;
   cooldownUntil?: number | null;
   reactivateAt?: number | null;
-  rpmLimit?: number;
-  rpdLimit?: number;
+  rpmLimit?: number | null;
+  rpdLimit?: number | null;
   classification?: string | null;
   priorityBoost?: number;
 }
@@ -61,6 +64,7 @@ export interface CoordinatorLease {
   ownerTenantId: string;
   provider: string;
   source: "own_community" | "borrowed";
+  clusterSize?: number;
 }
 
 export interface CoordinatorKeyClassificationResult {
@@ -143,6 +147,7 @@ interface SqlStorageLike {
 }
 
 const ALARM_INTERVAL_MS = 60_000;
+const IDLE_ALARM_INTERVAL_MS = 60 * 60_000;
 const RECONCILE_INTERVAL_MS = 5 * 60_000;
 const SETTLED_LEASE_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -267,6 +272,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         cu_served INTEGER NOT NULL DEFAULT 0,
         classification TEXT,
         effective_rpd INTEGER,
+        cooldown_until INTEGER,
+        rpd_exhausted_until INTEGER,
         PRIMARY KEY (key_id, model)
       );
       CREATE TABLE IF NOT EXISTS key_drain_history (
@@ -313,7 +320,50 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
         k TEXT PRIMARY KEY,
         v TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS trip_windows (
+        key_id TEXT NOT NULL,
+        window_id INTEGER NOT NULL,
+        bitset INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (key_id, window_id)
+      );
+      CREATE TABLE IF NOT EXISTS key_clusters (
+        key_id TEXT PRIMARY KEY,
+        cluster_id TEXT NOT NULL,
+        cluster_size INTEGER NOT NULL,
+        shared_rpm_cap INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cluster_minute_counts (
+        cluster_id TEXT PRIMARY KEY,
+        minute INTEGER NOT NULL,
+        minute_count INTEGER NOT NULL DEFAULT 0
+      );
     `);
+    // Idempotent column upgrades for pre-v4.5 DO instances.
+    const kmsCols = new Set(
+      sql
+        .exec("PRAGMA table_info(key_model_stats)")
+        .toArray()
+        .map((r) => String(r.name ?? ""))
+    );
+    if (!kmsCols.has("cooldown_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN cooldown_until INTEGER");
+    }
+    if (!kmsCols.has("rpd_exhausted_until")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN rpd_exhausted_until INTEGER");
+    }
+    if (!kmsCols.has("custom_rpd_limit")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN custom_rpd_limit INTEGER");
+    }
+    if (!kmsCols.has("custom_rpm_limit")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN custom_rpm_limit INTEGER");
+    }
+    if (!kmsCols.has("minute_bucket")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN minute_bucket INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!kmsCols.has("minute_count")) {
+      sql.exec("ALTER TABLE key_model_stats ADD COLUMN minute_count INTEGER NOT NULL DEFAULT 0");
+    }
     this.schemaInitialized = true;
     return sql;
   }
@@ -458,6 +508,20 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       now
     );
 
+    // Clear expired per-model cooldowns / RPD exhaustion markers
+    sql.exec(
+      `UPDATE key_model_stats
+          SET cooldown_until = NULL
+        WHERE cooldown_until IS NOT NULL AND cooldown_until <= ?`,
+      now
+    );
+    sql.exec(
+      `UPDATE key_model_stats
+          SET rpd_exhausted_until = NULL
+        WHERE rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until <= ?`,
+      now
+    );
+
     // Roll minute buckets
     sql.exec(
       `UPDATE keys
@@ -518,7 +582,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       `UPDATE key_model_stats
           SET dispatches_today = 0,
               dispatches_communal = 0,
-              cu_served = 0
+              cu_served = 0,
+              rpd_exhausted_until = NULL
         WHERE key_id IN (SELECT key_id FROM keys WHERE day_bucket != ?)`,
       currentDay
     );
@@ -555,8 +620,24 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     }
 
     const status: CoordinatorKeyStatus = input.status ?? "OBSERVATION";
-    const rpmLimit = input.rpmLimit ?? (provider === "groq" ? 30 : 15);
-    const rpdLimit = input.rpdLimit ?? (provider === "groq" ? 14400 : 1500);
+    // 0 represents "no aggregate key-level RPM/RPD cap (governed per-model)" to stay compatible with NOT NULL SQLite DOs.
+    const rpmLimit =
+      input.rpmLimit === null
+        ? 0
+        : input.rpmLimit !== undefined
+          ? Math.max(0, Math.trunc(input.rpmLimit))
+          : provider === "groq"
+            ? 30
+            : 15;
+    // 0 represents "no aggregate key-level RPD cap (governed per-model)" to stay compatible with NOT NULL SQLite DOs.
+    const rpdLimit =
+      input.rpdLimit === null
+        ? 0
+        : input.rpdLimit !== undefined
+          ? Math.max(0, Math.trunc(input.rpdLimit))
+          : provider === "groq"
+            ? 14400
+            : 1500;
     const currentMinute = Math.floor(now / 60_000);
     const currentDay = new Date(now).toISOString().slice(0, 10);
 
@@ -866,6 +947,10 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
 
     const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
 
     interface CandidateRow {
       key_id: string;
@@ -893,14 +978,30 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             WHERE k.owner = ?
               AND k.status IN ('ACTIVE', 'OBSERVATION')
               AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
-              AND k.minute_count < k.rpm_limit
-              AND k.day_count < k.rpd_limit
+              AND (k.rpm_limit <= 0 OR k.minute_count < k.rpm_limit)
+              AND (k.rpd_limit <= 0 OR k.day_count < k.rpd_limit)
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                       OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
     } else {
@@ -1005,14 +1106,37 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
             WHERE k.status = 'ACTIVE'
               AND k.owner != ?
               AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
-              AND k.minute_count < k.rpm_limit
-              AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
+              AND (k.rpm_limit <= 0 OR k.minute_count < k.rpm_limit)
+              AND (
+                (k.rpd_limit <= 0 AND k.effective_rpd IS NULL)
+                OR k.day_count < CASE
+                  WHEN k.rpd_limit > 0 AND k.effective_rpd IS NOT NULL THEN MIN(k.rpd_limit, k.effective_rpd)
+                  WHEN k.rpd_limit > 0 THEN k.rpd_limit
+                  ELSE k.effective_rpd
+                END
+              )
               AND (? IS NULL OR k.provider = ?)
+              AND (
+                ? IS NULL OR NOT EXISTS (
+                  SELECT 1 FROM key_model_stats kms
+                   WHERE kms.key_id = k.key_id
+                     AND kms.model = ?
+                     AND (
+                       (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                       OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                       OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
+                     )
+                )
+              )
             ORDER BY k.key_id ASC`,
           req.tenant,
           now,
           providerFilter,
-          providerFilter
+          providerFilter,
+          requestedModel,
+          requestedModel,
+          now,
+          now
         )
         .toArray();
     }
@@ -1036,14 +1160,30 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                 WHERE k.owner = ?
                   AND k.status IN ('ACTIVE', 'OBSERVATION')
                   AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
-                  AND k.minute_count < k.rpm_limit
-                  AND k.day_count < k.rpd_limit
+                  AND (k.rpm_limit <= 0 OR k.minute_count < k.rpm_limit)
+                  AND (k.rpd_limit <= 0 OR k.day_count < k.rpd_limit)
                   AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                           OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
+                         )
+                    )
+                  )
                 ORDER BY k.key_id ASC`,
               req.tenant,
               now,
               providerFilter,
-              providerFilter
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
             )
             .toArray();
         } else {
@@ -1057,18 +1197,76 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
                 WHERE k.status = 'ACTIVE'
                   AND k.owner != ?
                   AND (k.cooldown_until IS NULL OR k.cooldown_until <= ?)
-                  AND k.minute_count < k.rpm_limit
-                  AND k.day_count < MIN(k.rpd_limit, COALESCE(k.effective_rpd, k.rpd_limit))
+                  AND (k.rpm_limit <= 0 OR k.minute_count < k.rpm_limit)
+                  AND (
+                    (k.rpd_limit <= 0 AND k.effective_rpd IS NULL)
+                    OR k.day_count < CASE
+                      WHEN k.rpd_limit > 0 AND k.effective_rpd IS NOT NULL THEN MIN(k.rpd_limit, k.effective_rpd)
+                      WHEN k.rpd_limit > 0 THEN k.rpd_limit
+                      ELSE k.effective_rpd
+                    END
+                  )
                   AND (? IS NULL OR k.provider = ?)
+                  AND (
+                    ? IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM key_model_stats kms
+                       WHERE kms.key_id = k.key_id
+                         AND kms.model = ?
+                         AND (
+                           (kms.cooldown_until IS NOT NULL AND kms.cooldown_until > ?)
+                           OR (kms.rpd_exhausted_until IS NOT NULL AND kms.rpd_exhausted_until > ?)
+                           OR (kms.custom_rpd_limit IS NOT NULL AND kms.dispatches_today >= kms.custom_rpd_limit)
+                         )
+                    )
+                  )
                 ORDER BY k.key_id ASC`,
               req.tenant,
               now,
               providerFilter,
-              providerFilter
+              providerFilter,
+              requestedModel,
+              requestedModel,
+              now,
+              now
             )
             .toArray();
         }
       }
+    }
+
+    const currentMinute = Math.floor(now / 60_000);
+
+    if (requestedModel && rawRows.length > 0) {
+      const catalogRpm = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === requestedModel)?.rpmLimit;
+      const keyIds = rawRows.map((r) => String(r.key_id));
+      const placeholders = keyIds.map(() => "?").join(", ");
+      const kmsRpmRows = sql
+        .exec(
+          `SELECT key_id, custom_rpm_limit, minute_bucket, minute_count
+             FROM key_model_stats
+            WHERE model = ? AND key_id IN (${placeholders})`,
+          requestedModel,
+          ...keyIds
+        )
+        .toArray();
+      const kmsByKey = new Map(
+        kmsRpmRows.map((r) => [
+          String(r.key_id),
+          {
+            customRpm: typeof r.custom_rpm_limit === "number" ? Number(r.custom_rpm_limit) : null,
+            minuteBucket: Number(r.minute_bucket ?? 0),
+            minuteCount: Number(r.minute_count ?? 0),
+          },
+        ])
+      );
+      rawRows = rawRows.filter((r) => {
+        const kms = kmsByKey.get(String(r.key_id));
+        const cap = kms?.customRpm ?? catalogRpm ?? null;
+        if (cap === null) return true;
+        if (cap <= 0) return false;
+        if (!kms || kms.minuteBucket !== currentMinute) return true;
+        return kms.minuteCount < cap;
+      });
     }
 
     if (rawRows.length === 0) {
@@ -1110,6 +1308,46 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       priority_boost: toSafeInt(r.priority_boost ?? 0),
       debt_cu: toSafeInt(r.debt_cu ?? 0),
     }));
+
+    // ADR-006: Filter out keys belonging to a cluster whose shared RPM cap is exhausted this minute
+    const clusterByKey = new Map<
+      string,
+      { clusterId: string; clusterSize: number; sharedRpmCap: number }
+    >();
+    const clusterRows = sql
+      .exec("SELECT key_id, cluster_id, cluster_size, shared_rpm_cap FROM key_clusters")
+      .toArray();
+    for (const cr of clusterRows) {
+      if (typeof cr.key_id === "string" && typeof cr.cluster_id === "string") {
+        clusterByKey.set(cr.key_id, {
+          clusterId: cr.cluster_id,
+          clusterSize: toSafeInt(cr.cluster_size),
+          sharedRpmCap: Math.max(1, toSafeInt(cr.shared_rpm_cap)),
+        });
+      }
+    }
+    if (clusterByKey.size > 0) {
+      const clusterCounts = new Map<string, number>();
+      const cmRows = sql
+        .exec(
+          "SELECT cluster_id, minute_count FROM cluster_minute_counts WHERE minute = ?",
+          currentMinute
+        )
+        .toArray();
+      for (const cm of cmRows) {
+        if (typeof cm.cluster_id === "string") {
+          clusterCounts.set(cm.cluster_id, toSafeInt(cm.minute_count));
+        }
+      }
+      candidates = candidates.filter((c) => {
+        const cl = clusterByKey.get(c.key_id);
+        if (!cl) return true;
+        return (clusterCounts.get(cl.clusterId) ?? 0) < cl.sharedRpmCap;
+      });
+      if (candidates.length === 0) {
+        return null;
+      }
+    }
 
     const cappedOwners = new Set<string>();
     let shareCapPct = 100;
@@ -1179,7 +1417,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       const debtBoost = parseInt(cappedBoost.toString(10), 10);
       const classBoost =
         c.classification === "PARASITE" ? 2000 : c.classification === "HERO" ? -1000 : 0;
-      const headroom = c.rpd_limit - c.day_count;
+      const headroom = (c.rpd_limit > 0 ? c.rpd_limit : 14400) - c.day_count;
       return c.priority_boost + debtBoost + classBoost + headroom;
     };
 
@@ -1223,6 +1461,23 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       chosen.key_id
     );
 
+    if (leaseModel !== "default") {
+      sql.exec(
+        `INSERT INTO key_model_stats (key_id, model, minute_bucket, minute_count)
+         VALUES (?, ?, ?, 1)
+         ON CONFLICT(key_id, model) DO UPDATE SET
+           minute_bucket = excluded.minute_bucket,
+           minute_count = CASE
+             WHEN key_model_stats.minute_bucket = excluded.minute_bucket
+             THEN key_model_stats.minute_count + 1
+             ELSE 1
+           END`,
+        chosen.key_id,
+        leaseModel,
+        currentMinute
+      );
+    }
+
     sql.exec(
       `INSERT INTO leases (lease_id, key_id, tenant, borrowed, est_cu, model, created_at, settled_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
@@ -1235,12 +1490,178 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       now
     );
 
+    const chosenCluster = clusterByKey.get(chosen.key_id);
+    if (chosenCluster) {
+      sql.exec(
+        `INSERT INTO cluster_minute_counts (cluster_id, minute, minute_count)
+         VALUES (?, ?, 1)
+         ON CONFLICT(cluster_id) DO UPDATE SET
+           minute = excluded.minute,
+           minute_count = CASE
+             WHEN cluster_minute_counts.minute = excluded.minute
+             THEN cluster_minute_counts.minute_count + 1
+             ELSE 1
+           END`,
+        chosenCluster.clusterId,
+        currentMinute
+      );
+    }
+
+    if (this.getMeta("alarm_idle") === "1" && typeof this.ctx.storage?.setAlarm === "function") {
+      this.setMeta("alarm_idle", "0");
+      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+    }
+
     return {
       leaseId,
       keyId: chosen.key_id,
       ownerTenantId: chosen.owner,
       provider: chosen.provider,
       source: req.ownOnly ? "own_community" : "borrowed",
+      ...(chosenCluster ? { clusterSize: chosenCluster.clusterSize } : {}),
+    };
+  }
+
+  /**
+   * Leases a specific pinned COMMUNITY key by `keyId` for Layer-1 session affinity (T-M2.3.2).
+   * Returns `null` if missing, quarantined, in cooldown, RPM/RPD exhausted, or disallowed.
+   */
+  public async leaseSpecific(req: {
+    keyId: string;
+    tenant: string;
+    provider?: string;
+    estimateCu?: number | bigint;
+    model?: string;
+    allowBorrowed?: boolean;
+  }): Promise<CoordinatorLease | null> {
+    const sql = this.ensureSchema();
+    const now = this.clock.now();
+    await this.promoteAndResetBuckets(now);
+
+    const override = await this.getProviderOverride();
+    if (override && override.state === "TRIPPED") {
+      return null;
+    }
+
+    const providerFilter = req.provider ? canonicalCoordinatorProvider(req.provider) : null;
+    const requestedModel =
+      typeof req.model === "string" && req.model.trim().length > 0 && req.model.trim() !== "default"
+        ? req.model.trim()
+        : null;
+
+    const queryKey = () =>
+      sql
+        .exec(
+          `SELECT key_id, owner, provider, status, rpm_limit, rpd_limit, effective_rpd,
+                  minute_count, day_count, cooldown_until
+             FROM keys
+            WHERE key_id = ?
+              AND (? IS NULL OR provider = ?)
+            LIMIT 1`,
+          req.keyId,
+          providerFilter,
+          providerFilter
+        )
+        .toArray()[0];
+
+    let row = queryKey();
+    if (!row && this.env?.DB) {
+      await this.reconcile(providerFilter ?? undefined);
+      await this.promoteObservationKeys(false, now);
+      row = queryKey();
+    }
+    if (!row) {
+      return null;
+    }
+
+    const owner = String(row.owner);
+    const isOwn = owner === req.tenant;
+    const status = String(row.status);
+    if (!isOwn) {
+      if (req.allowBorrowed === false || status !== "ACTIVE") {
+        return null;
+      }
+    } else if (status !== "ACTIVE" && status !== "OBSERVATION") {
+      return null;
+    }
+
+    const cooldownUntil = row.cooldown_until !== null && row.cooldown_until !== undefined ? Number(row.cooldown_until) : null;
+    if (cooldownUntil !== null && cooldownUntil > now) {
+      return null;
+    }
+
+    const rpmLimit = Number(row.rpm_limit ?? 0);
+    const rawRpd = Number(row.rpd_limit ?? 0);
+    const effectiveRpd =
+      row.effective_rpd !== null && row.effective_rpd !== undefined ? Number(row.effective_rpd) : null;
+    const dayCap =
+      rawRpd > 0 && effectiveRpd !== null
+        ? Math.min(rawRpd, effectiveRpd)
+        : rawRpd > 0
+          ? rawRpd
+          : effectiveRpd;
+    if ((rpmLimit > 0 && Number(row.minute_count ?? 0) >= rpmLimit) || (dayCap !== null && Number(row.day_count ?? 0) >= dayCap)) {
+      return null;
+    }
+
+    if (requestedModel) {
+      const blockedModel = sql
+        .exec(
+          `SELECT 1 FROM key_model_stats
+            WHERE key_id = ? AND model = ?
+              AND ((cooldown_until IS NOT NULL AND cooldown_until > ?)
+                OR (rpd_exhausted_until IS NOT NULL AND rpd_exhausted_until > ?)
+                OR (custom_rpd_limit IS NOT NULL AND dispatches_today >= custom_rpd_limit))
+            LIMIT 1`,
+          req.keyId,
+          requestedModel,
+          now,
+          now
+        )
+        .toArray();
+      if (blockedModel.length > 0) {
+        return null;
+      }
+    }
+
+    const borrowedInt = isOwn ? 0 : 1;
+    const estCu = req.estimateCu !== undefined ? parseInt(String(req.estimateCu), 10) || 0 : 0;
+    const leaseModel = requestedModel ?? "default";
+    const leaseId = `lease_${now.toString(36)}_${crypto.randomUUID().slice(0, 8)}`;
+
+    sql.exec(
+      `UPDATE keys
+          SET minute_count = minute_count + 1,
+              day_count = day_count + 1,
+              updated_at = ?
+        WHERE key_id = ?`,
+      now,
+      req.keyId
+    );
+
+    sql.exec(
+      `INSERT INTO leases (lease_id, key_id, tenant, borrowed, est_cu, model, created_at, settled_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      leaseId,
+      req.keyId,
+      req.tenant,
+      borrowedInt,
+      estCu,
+      leaseModel,
+      now
+    );
+
+    if (this.getMeta("alarm_idle") === "1" && typeof this.ctx.storage?.setAlarm === "function") {
+      this.setMeta("alarm_idle", "0");
+      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+    }
+
+    return {
+      leaseId,
+      keyId: req.keyId,
+      ownerTenantId: owner,
+      provider: String(row.provider),
+      source: isOwn ? "own_community" : "borrowed",
     };
   }
 
@@ -1414,23 +1835,50 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       } else if (norm === "rpd_exhausted" || norm === "rpm_limited" || norm === "cooldown") {
         const cooldownTarget =
           norm === "rpd_exhausted"
-            ? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
+            ? until ?? nextProviderReset(keyProvider, now) + this.sampleResetJitterMs()
             : until ?? now + 60_000;
-        await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
-        if (hasDb) {
-          await db!
-            .prepare(
-              "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
-            )
-            .bind(now, keyId)
-            .run();
+
+        if (norm === "rpd_exhausted" && resolvedModel !== "default") {
+          sql.exec(
+            `UPDATE key_model_stats
+                SET rpd_exhausted_until = ?,
+                    cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            cooldownTarget,
+            cooldownTarget,
+            keyId,
+            resolvedModel
+          );
+        } else {
+          await this.setStatus(keyId, "COOLDOWN", cooldownTarget);
+          if (hasDb) {
+            await db!
+              .prepare(
+                "UPDATE api_keys SET status = 'COOLDOWN', status_changed_at = ? WHERE id = ? AND status != 'REVOKED'"
+              )
+              .bind(now, keyId)
+              .run();
+          }
         }
+        this.recordTrip429(keyId, now);
         if (norm === "rpd_exhausted") {
           classificationResult = await this.evaluateKeyClassificationOnExhaustion(
             keyId,
             resolvedModel,
             ownerTenantId,
             now
+          );
+        }
+      } else if (norm === "upstream_error") {
+        if (resolvedModel !== "default") {
+          const shortCooldown = until ?? now + 15_000;
+          sql.exec(
+            `UPDATE key_model_stats
+                SET cooldown_until = ?
+              WHERE key_id = ? AND model = ?`,
+            shortCooldown,
+            keyId,
+            resolvedModel
           );
         }
       } else if (norm === "model_unavailable") {
@@ -1497,7 +1945,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     if (keyRows.length === 0) return undefined;
 
     const kRow = keyRows[0];
-    const dailyLimit = Math.max(1, Number(kRow.rpd_limit ?? 1500));
+    const catalogRpd = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === model)?.rpdLimit;
     let drainState: "OK" | "DRAINED" =
       String(kRow.drain_state ?? "OK") === "DRAINED" ? "DRAINED" : "OK";
     let effectiveRpd: number | null =
@@ -1506,12 +1954,16 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     const modelRows = sql
       .exec(
-        "SELECT dispatches_today, dispatches_communal FROM key_model_stats WHERE key_id = ? AND model = ?",
+        "SELECT dispatches_today, dispatches_communal, custom_rpd_limit FROM key_model_stats WHERE key_id = ? AND model = ?",
         keyId,
         model
       )
       .toArray();
     const mRow = modelRows[0] ?? {};
+    const customModelRpd =
+      typeof mRow.custom_rpd_limit === "number" ? Number(mRow.custom_rpd_limit) : null;
+    const keyRpd = typeof kRow.rpd_limit === "number" && Number(kRow.rpd_limit) > 0 ? Number(kRow.rpd_limit) : null;
+    const dailyLimit = Math.max(1, Number(customModelRpd ?? catalogRpd ?? keyRpd ?? 1500));
     const modelDispatched = Math.max(1, Number(mRow.dispatches_today ?? 1));
     const modelCommunal = Math.max(0, Number(mRow.dispatches_communal ?? 0));
 
@@ -2129,6 +2581,135 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
   }
 
   /**
+   * ADR-006 (T-M5.4.2): Records a 429 trip bit into the current 5-minute window's 30x10s bitset.
+   */
+  public recordTrip429(keyId: string, timestampMs = this.clock.now()): void {
+    const sql = this.ensureSchema();
+    const windowId = Math.floor(timestampMs / WINDOW_MS);
+    const bucket = Math.min(
+      29,
+      Math.max(0, Math.floor((timestampMs % WINDOW_MS) / BUCKET_MS))
+    );
+    const bit = 1 << bucket;
+    sql.exec(
+      `INSERT INTO trip_windows (key_id, window_id, bitset)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key_id, window_id) DO UPDATE SET
+         bitset = trip_windows.bitset | excluded.bitset`,
+      keyId,
+      windowId,
+      bit
+    );
+  }
+
+  /**
+   * ADR-006 (T-M5.4.2): Detects co-tripping key clusters across >= 3 5-minute windows
+   * and updates both DO `key_clusters` and D1 `quota_clusters`.
+   */
+  public async runCoTrippingDetection(now = this.clock.now()): Promise<void> {
+    const sql = this.ensureSchema();
+    const currentWindowId = Math.floor(now / WINDOW_MS);
+    sql.exec("DELETE FROM trip_windows WHERE window_id < ?", currentWindowId - 6);
+
+    const rows = sql
+      .exec(
+        `SELECT key_id, window_id, bitset
+           FROM trip_windows
+          WHERE window_id >= ?
+          ORDER BY window_id ASC`,
+        currentWindowId - 4
+      )
+      .toArray();
+
+    const byWindow = new Map<number, Map<string, number>>();
+    for (const r of rows) {
+      const winId = Number(r.window_id);
+      const keyId = String(r.key_id ?? "");
+      const bitset = Number(r.bitset ?? 0);
+      if (!keyId || bitset === 0) continue;
+      let winMap = byWindow.get(winId);
+      if (!winMap) {
+        winMap = new Map<string, number>();
+        byWindow.set(winId, winMap);
+      }
+      winMap.set(keyId, bitset);
+    }
+
+    const activeRow = sql
+      .exec("SELECT COUNT(*) AS cnt FROM keys WHERE status != 'REVOKED'")
+      .toArray()[0];
+    const totalActiveKeys = Number(activeRow?.cnt ?? 0);
+    const windows = Array.from(byWindow.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, m]) => m);
+
+    const detected = detectCoTrippingClusters(windows, totalActiveKeys);
+    if (detected.length === 0) {
+      return;
+    }
+
+    const provider = this.getMeta("provider") ?? "google";
+    const clusterRepo =
+      this.env?.DB && typeof this.env.DB.prepare === "function"
+        ? new ClusterRepository(this.env.DB)
+        : null;
+
+    for (const memberIds of detected) {
+      if (memberIds.length < 2) continue;
+      const clusterId = `cl_${memberIds[0]}`;
+      let minRpm = 30;
+      const members: Array<{ keyId: string; tenantId: string }> = [];
+
+      for (const kId of memberIds) {
+        const kRow = sql
+          .exec("SELECT owner, rpm_limit FROM keys WHERE key_id = ?", kId)
+          .toArray()[0];
+        if (kRow && typeof kRow.owner === "string") {
+          const rpm = Math.max(1, Number(kRow.rpm_limit ?? 30));
+          if (rpm < minRpm) minRpm = rpm;
+          members.push({ keyId: kId, tenantId: kRow.owner });
+        }
+      }
+
+      if (members.length < 2) continue;
+
+      for (const m of members) {
+        sql.exec(
+          `INSERT INTO key_clusters (key_id, cluster_id, cluster_size, shared_rpm_cap, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(key_id) DO UPDATE SET
+             cluster_id = excluded.cluster_id,
+             cluster_size = excluded.cluster_size,
+             shared_rpm_cap = excluded.shared_rpm_cap,
+             updated_at = excluded.updated_at`,
+          m.keyId,
+          clusterId,
+          members.length,
+          minRpm,
+          now
+        );
+      }
+
+      if (clusterRepo) {
+        await clusterRepo
+          .upsertCluster({
+            clusterId,
+            provider,
+            sharedRpmCap: minRpm,
+            updatedAt: now,
+            members,
+          })
+          .catch((err: unknown) => {
+            this.log("co_tripping").warn("cluster_d1_sync_failed", {
+              clusterId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }
+    }
+  }
+
+  /**
    * 60-second alarm:
    * - Promotes OBSERVATION keys past `observation_until`
    * - Reactivates COOLDOWN keys past `reactivate_at`
@@ -2142,6 +2723,7 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     await this.promoteObservationKeys(false, now);
     await this.promoteAndResetBuckets(now);
+    await this.runCoTrippingDetection(now);
 
     // Prune expired brakes and old borrower_window / owner_service_window / settled_leases / latency_samples
     sql.exec("DELETE FROM brakes WHERE until <= ?", now);
@@ -2154,7 +2736,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     // Hourly sub-tick (WP-5.10 T-5.10.1 & WP-5.12 T-5.12.1): compute and cache shard stats snapshot + pool:bands
     const currentHourBucket = String(Math.floor(now / 3_600_000));
-    if (this.getMeta("last_hourly_tick") !== currentHourBucket) {
+    const isHourlyTick = this.getMeta("last_hourly_tick") !== currentHourBucket;
+    if (isHourlyTick) {
       const st = await this.stats();
       this.setMeta("last_hourly_tick", currentHourBucket);
       this.setMeta("hourly_stats_json", JSON.stringify(st));
@@ -2177,40 +2760,64 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       );
     }
 
-    await this.pushBandIfDirty();
-
-    // Expire ROTATING project hashes into TOMBSTONED after 30 minutes (WP-5.11 T-5.11.3)
-    if (this.env?.DB && typeof this.env.DB.prepare === "function") {
-      await this.env.DB.prepare(
-        `UPDATE project_hash_registry
-            SET state = 'TOMBSTONED',
-                tombstone_until = rotating_until + ?,
-                updated_at = ?
-          WHERE state = 'ROTATING'
-            AND rotating_until IS NOT NULL
-            AND rotating_until <= ?`
-      )
-        .bind(14 * 86_400_000, now, now)
-        .run()
-        .catch((err: unknown) => {
-          // Idempotent: the next alarm runs the same UPDATE again.
+    // Expire ROTATING project hashes into TOMBSTONED hourly (or immediately on retry after failure) (WP-5.11 T-5.11.3, AU-02)
+    if (isHourlyTick || this.getMeta("tombstone_retry_pending") === "1") {
+      if (this.env?.DB && typeof this.env.DB.prepare === "function") {
+        try {
+          await this.env.DB.prepare(
+            `UPDATE project_hash_registry
+                SET state = 'TOMBSTONED',
+                    tombstone_until = rotating_until + ?,
+                    updated_at = ?
+              WHERE state = 'ROTATING'
+                AND rotating_until IS NOT NULL
+                AND rotating_until <= ?`
+          )
+            .bind(14 * 86_400_000, now, now)
+            .run();
+          this.setMeta("tombstone_retry_pending", "0");
+        } catch (err: unknown) {
+          this.setMeta("tombstone_retry_pending", "1");
           this.log("alarm").error("project_hash_tombstone_failed", { error: err });
-        });
+        }
+      }
     }
 
-    // Reconcile against D1 every 5 minutes when a D1 binding and provider are present
+    await this.pushBandIfDirty();
+
+    // Reconcile against D1 every 5 minutes when active (or hourly when idle)
+    const recentLeaseCount = Number(
+      sql
+        .exec("SELECT COUNT(*) AS c FROM leases WHERE created_at >= ?", now - 5 * 60_000)
+        .toArray()[0]?.c ?? 0
+    );
+    const activeCooldownCount = Number(
+      sql
+        .exec(
+          "SELECT COUNT(*) AS c FROM keys WHERE status IN ('COOLDOWN', 'OBSERVATION') OR (cooldown_until IS NOT NULL AND cooldown_until > ?)",
+          now
+        )
+        .toArray()[0]?.c ?? 0
+    );
+    const activeBrakesCount = Number(
+      sql.exec("SELECT COUNT(*) AS c FROM brakes WHERE until > ?", now).toArray()[0]?.c ?? 0
+    );
+    const isIdle = recentLeaseCount === 0 && activeCooldownCount === 0 && activeBrakesCount === 0;
+
     const lastReconcile = Number(this.getMeta("last_reconcile_ms") ?? "0");
     const knownProvider = this.getMeta("provider");
+    const reconcileInterval = isIdle ? IDLE_ALARM_INTERVAL_MS : RECONCILE_INTERVAL_MS;
     if (
       this.env?.DB &&
       knownProvider &&
-      now - lastReconcile >= RECONCILE_INTERVAL_MS
+      now - lastReconcile >= reconcileInterval
     ) {
       await this.reconcile(knownProvider);
     }
 
     if (typeof this.ctx.storage?.setAlarm === "function") {
-      await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
+      this.setMeta("alarm_idle", isIdle ? "1" : "0");
+      await this.ctx.storage.setAlarm(now + (isIdle ? IDLE_ALARM_INTERVAL_MS : ALARM_INTERVAL_MS));
     }
   }
 
@@ -2296,6 +2903,155 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       }
     }
     return {};
+  }
+
+  /**
+   * Returns per-key global RPD cap (null = governed per-model) and per-model usage/overrides.
+   */
+  public getKeyQuotas(keyId: string): {
+    found: boolean;
+    rpdLimit: number | null;
+    dispatchesToday: number;
+    modelStats: Array<{
+      model: string;
+      dispatchesToday: number;
+      cuServed: string;
+      customRpmLimit: number | null;
+      customRpdLimit: number | null;
+      cooldownUntil: number | null;
+      rpdExhaustedUntil: number | null;
+    }>;
+  } {
+    const sql = this.ensureSchema();
+    const keyRows = sql
+      .exec("SELECT rpd_limit, dispatches_today FROM keys WHERE key_id = ?", keyId)
+      .toArray();
+    if (keyRows.length === 0) {
+      return { found: false, rpdLimit: null, dispatchesToday: 0, modelStats: [] };
+    }
+    const rawRpd = Number(keyRows[0].rpd_limit ?? 0);
+    const dispatchesToday = Number(keyRows[0].dispatches_today ?? 0);
+    const mRows = sql
+      .exec(
+        `SELECT model, dispatches_today, cu_served, custom_rpm_limit, custom_rpd_limit, cooldown_until, rpd_exhausted_until
+           FROM key_model_stats
+          WHERE key_id = ?`,
+        keyId
+      )
+      .toArray();
+    return {
+      found: true,
+      rpdLimit: rawRpd > 0 ? rawRpd : null,
+      dispatchesToday,
+      modelStats: mRows.map((r) => ({
+        model: String(r.model),
+        dispatchesToday: Number(r.dispatches_today ?? 0),
+        cuServed: String(r.cu_served ?? 0),
+        customRpmLimit:
+          typeof r.custom_rpm_limit === "number" ? Number(r.custom_rpm_limit) : null,
+        customRpdLimit:
+          typeof r.custom_rpd_limit === "number" ? Number(r.custom_rpd_limit) : null,
+        cooldownUntil: typeof r.cooldown_until === "number" ? Number(r.cooldown_until) : null,
+        rpdExhaustedUntil:
+          typeof r.rpd_exhausted_until === "number" ? Number(r.rpd_exhausted_until) : null,
+      })),
+    };
+  }
+
+  /**
+   * Updates optional global RPD ceiling and/or per-model custom RPM/RPD limits for an owned key.
+   */
+  public updateKeyQuotas(
+    keyId: string,
+    owner: string,
+    patch: {
+      rpdLimit?: number | null;
+      modelLimits?: Record<string, number | null>;
+      modelRpmLimits?: Record<string, number | null>;
+    }
+  ): ReturnType<PoolCoordinatorDO["getKeyQuotas"]> {
+    const sql = this.ensureSchema();
+    const now = this.clock.now();
+    const keyRows = sql.exec("SELECT owner FROM keys WHERE key_id = ?", keyId).toArray();
+    if (keyRows.length === 0 || String(keyRows[0].owner ?? "") !== owner) {
+      return { found: false, rpdLimit: null, dispatchesToday: 0, modelStats: [] };
+    }
+    if (patch.rpdLimit !== undefined) {
+      const storedRpd = patch.rpdLimit === null ? 0 : Math.max(1, Math.trunc(patch.rpdLimit));
+      sql.exec(
+        "UPDATE keys SET rpd_limit = ?, updated_at = ? WHERE key_id = ?",
+        storedRpd,
+        now,
+        keyId
+      );
+    }
+    if (patch.modelLimits) {
+      for (const [model, limit] of Object.entries(patch.modelLimits)) {
+        const storedCustom = limit === null ? null : Math.max(0, Math.trunc(limit));
+        sql.exec(
+          `INSERT INTO key_model_stats (key_id, model, custom_rpd_limit)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key_id, model) DO UPDATE SET
+             custom_rpd_limit = excluded.custom_rpd_limit`,
+          keyId,
+          model,
+          storedCustom
+        );
+      }
+    }
+    if (patch.modelRpmLimits) {
+      for (const [model, limit] of Object.entries(patch.modelRpmLimits)) {
+        const storedCustomRpm = limit === null ? null : Math.max(0, Math.trunc(limit));
+        sql.exec(
+          `INSERT INTO key_model_stats (key_id, model, custom_rpm_limit)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key_id, model) DO UPDATE SET
+             custom_rpm_limit = excluded.custom_rpm_limit`,
+          keyId,
+          model,
+          storedCustomRpm
+        );
+      }
+    }
+    return this.getKeyQuotas(keyId);
+  }
+
+  /**
+   * Batch summary of CU served today and custom model RPD overrides for GET /api/keys.
+   */
+  public getKeyCuSummaries(keyIds: string[]): Record<
+    string,
+    { cuServedToday: string; customRpdLimits: Record<string, number> }
+  > {
+    const sql = this.ensureSchema();
+    const out: Record<string, { cuServedToday: string; customRpdLimits: Record<string, number> }> =
+      {};
+    if (keyIds.length === 0) return out;
+    for (const id of keyIds) {
+      out[id] = { cuServedToday: "0", customRpdLimits: {} };
+    }
+    const placeholders = keyIds.map(() => "?").join(", ");
+    const rows = sql
+      .exec(
+        `SELECT key_id, model, cu_served, custom_rpd_limit
+           FROM key_model_stats
+          WHERE key_id IN (${placeholders})`,
+        ...keyIds
+      )
+      .toArray();
+    const sums: Record<string, bigint> = {};
+    for (const r of rows) {
+      const keyId = String(r.key_id);
+      const cu = BigInt(parseInt(String(r.cu_served ?? 0), 10) || 0);
+      sums[keyId] = (sums[keyId] ?? 0n) + cu;
+      if (typeof r.custom_rpd_limit === "number") {
+        out[keyId].customRpdLimits[String(r.model)] = Number(r.custom_rpd_limit);
+      }
+    }
+    for (const [keyId, total] of Object.entries(sums)) {
+      out[keyId].cuServedToday = total.toString(10);
+    }
+    return out;
   }
 
   /**

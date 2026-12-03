@@ -20,6 +20,7 @@ import {
   type UpstreamClient,
   type UpstreamChatRequest,
 } from "../../proxy/upstream/index";
+import { evaluateFallbackCompatibility } from "../../proxy/adapters/index";
 import type { ModelDef } from "../../types/models";
 import {
   DomainError,
@@ -28,6 +29,7 @@ import {
   isEyeForEyeError,
   QuotaJailError,
   isQuotaJailError,
+  UnsupportedFallbackCapabilityError,
   ProviderUnavailableError,
   FallbackExhaustedError,
   NoCapacityError,
@@ -115,6 +117,39 @@ export async function executeCascadeRouting(
     // skip remaining models of that same provider without re-querying the DOs.
     if (useLeases && emptyProviders.has(candidate.provider)) {
       continue;
+    }
+
+    if (i > 0) {
+      const msgJson = JSON.stringify(reqOptions.messages ?? "");
+      const hasPdfOrVideo = /data:(application\/pdf|video\/)/i.test(msgJson);
+      const hasAudio = /data:audio\//i.test(msgJson);
+      const hasImages = /data:image\/|image_url/i.test(msgJson) && !hasPdfOrVideo;
+      const estimatedTokens =
+        reqOptions.estimatedPromptTokens ?? Math.max(1, Math.ceil(msgJson.length / 4));
+      const compatProfile = {
+        estimatedTokens,
+        hasPdfOrVideo,
+        hasAudio,
+        hasImages,
+        requiresTools: Array.isArray(reqOptions.tools) && reqOptions.tools.length > 0,
+        requiresJsonSchema: false,
+        strictMode: false,
+        sourceProvider: candidatesToTry[0]?.provider,
+      };
+      const compat = evaluateFallbackCompatibility(compatProfile, candidate);
+      if (!compat.compatible) {
+        const hasLaterCompatible = candidatesToTry.slice(i + 1).some((later) =>
+          evaluateFallbackCompatibility(compatProfile, later).compatible
+        );
+        if (!hasLaterCompatible) {
+          throw new UnsupportedFallbackCapabilityError(compat.detail, {
+            reason: compat.reason,
+            targetModel: candidate.id,
+            targetProvider: candidate.provider,
+          });
+        }
+        continue;
+      }
     }
 
     let apiKey = reqOptions.apiKey;
@@ -235,10 +270,63 @@ export async function executeCascadeRouting(
       reqOptions.max_completion_tokens ??
       context.options.defaultMaxTokens;
 
+    const rawExtraBodyParams: Record<string, unknown> = {
+      ...context.options.extraBodyParams,
+      ...reqOptions.extraBodyParams,
+      ...(reqOptions.tools ? { tools: reqOptions.tools } : {}),
+      ...(reqOptions.functions ? { functions: reqOptions.functions } : {}),
+      ...(reqOptions.tool_choice ? { tool_choice: reqOptions.tool_choice } : {}),
+      ...(reqOptions.function_call ? { function_call: reqOptions.function_call } : {}),
+      ...(reqOptions.response_format
+        ? { response_format: reqOptions.response_format }
+        : {}),
+    };
+    // Prevent raw body.messages in extraBodyParams from overriding sanitizedMessages below.
+    delete rawExtraBodyParams.messages;
+
+    // Gemini 3/4 reject reasoning_effort="none"; strip it rather than tripping upstream keys.
+    if (
+      candidate.provider === "google" &&
+      /^gemini-[34]\b/.test(candidate.id) &&
+      rawExtraBodyParams.reasoning_effort === "none"
+    ) {
+      delete rawExtraBodyParams.reasoning_effort;
+    }
+
+    // Strip Google-only extra_content.google metadata (e.g., thought_signature) when falling back to non-Google providers.
+    const sanitizedMessages =
+      candidate.provider === "google"
+        ? request.messages
+        : request.messages.map((msg) => {
+            if (!msg || typeof msg !== "object" || !Array.isArray((msg as { tool_calls?: unknown }).tool_calls)) {
+              return msg;
+            }
+            const msgRec = msg as Record<string, unknown>;
+            const toolCalls = (msgRec.tool_calls as Array<Record<string, unknown>>).map((tc) => {
+              if (!tc || typeof tc !== "object" || !("extra_content" in tc)) {
+                return tc;
+              }
+              const ec = tc.extra_content;
+              if (ec && typeof ec === "object" && "google" in (ec as Record<string, unknown>)) {
+                const restEc = { ...(ec as Record<string, unknown>) };
+                delete restEc.google;
+                const nextTc = { ...tc };
+                if (Object.keys(restEc).length === 0) {
+                  delete nextTc.extra_content;
+                } else {
+                  nextTc.extra_content = restEc;
+                }
+                return nextTc;
+              }
+              return tc;
+            });
+            return { ...msgRec, tool_calls: toolCalls } as typeof msg;
+          });
+
     const chatRequest: UpstreamChatRequest = {
       provider: candidate.provider,
       model: candidate.id,
-      messages: request.messages,
+      messages: sanitizedMessages,
       stream: request.stream,
       apiKey,
       keyId,
@@ -247,17 +335,7 @@ export async function executeCascadeRouting(
       maxTokens,
       headers: reqOptions.headers,
       timeoutMs: reqOptions.timeoutMs,
-      extraBodyParams: {
-        ...context.options.extraBodyParams,
-        ...reqOptions.extraBodyParams,
-        ...(reqOptions.tools ? { tools: reqOptions.tools } : {}),
-        ...(reqOptions.functions ? { functions: reqOptions.functions } : {}),
-        ...(reqOptions.tool_choice ? { tool_choice: reqOptions.tool_choice } : {}),
-        ...(reqOptions.function_call ? { function_call: reqOptions.function_call } : {}),
-        ...(reqOptions.response_format
-          ? { response_format: reqOptions.response_format }
-          : {}),
-      },
+      extraBodyParams: rawExtraBodyParams,
     };
 
     // 5. Execute call via UpstreamClient

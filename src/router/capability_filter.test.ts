@@ -610,8 +610,10 @@ describe("CapabilityFilter", () => {
 
     it("filters default registry models by tools requirement", () => {
       const candidates = registryFilter.filterRegistry({ requiresTools: true });
-      // In default catalog, all models currently support tools
-      expect(candidates.length).toBe(DEFAULT_MODEL_DEFINITIONS.length);
+      const expectedToolsCount = DEFAULT_MODEL_DEFINITIONS.filter(
+        (m) => m.modality === "chat" && m.supportsTools
+      ).length;
+      expect(candidates.length).toBe(expectedToolsCount);
       expect(candidates.every((m) => m.supportsTools)).toBe(true);
     });
 
@@ -624,17 +626,17 @@ describe("CapabilityFilter", () => {
       expect(visionCandidates.every((m) => m.supportsVision)).toBe(true);
       expect(visionCandidates.some((m) => m.id === "openai/gpt-oss-120b")).toBe(false);
 
-      // Verify that gemini-3.5-flash, gemini-3.1-pro-preview are included
-      expect(visionCandidates.some((m) => m.id === "gemini-3.5-flash")).toBe(true);
-      expect(visionCandidates.some((m) => m.id === "gemini-3.1-pro-preview")).toBe(true);
+      // Verify that gemini-3.8-flash and gemini-4-hydrogen are included
+      expect(visionCandidates.some((m) => m.id === "gemini-3.8-flash")).toBe(true);
+      expect(visionCandidates.some((m) => m.id === "gemini-4-hydrogen")).toBe(true);
     });
 
     it("orders viable default catalog models cost-optimally (cheapest first)", () => {
       const visionCandidates = registryFilter.filterRegistry({ requiresVision: true });
 
-      // Flash-Lite (CU weight 8) first, Pro (CU weight 75) last
-      expect(visionCandidates[0].id).toMatch(/^gemini-3\.\d-flash-lite$/);
-      expect(visionCandidates[visionCandidates.length - 1].id).toBe("gemini-3.1-pro-preview");
+      // Gemma 4 26B (CU weight 4) first, Hydrogen (CU weight 56) last
+      expect(visionCandidates[0].id).toBe("gemma-4-26b-a4b-it");
+      expect(visionCandidates[visionCandidates.length - 1].id).toBe("gemini-4-hydrogen");
       for (let i = 1; i < visionCandidates.length; i++) {
         expect(cuWeight(visionCandidates[i - 1])).toBeLessThanOrEqual(cuWeight(visionCandidates[i]));
       }

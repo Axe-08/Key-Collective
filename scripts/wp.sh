@@ -10,6 +10,7 @@
 set -euo pipefail
 BASE="${WP_BASE:-docs/intent-audit-and-remediation}"
 cd "$(git rev-parse --show-toplevel)"
+RED_LOG="${WP_RED_LOG:-.wp/red.log}"
 
 run_tests() {
   local node=() workers=() ui=() uidom=()
@@ -101,8 +102,14 @@ selftest() {
 
 verify_tasks() {
   local wp="$1" branch="wp/$1"
-  local progress_file="docs/PROGRESS.md"
-  [[ -f "$progress_file" ]] || progress_file="docs/research/PROGRESS_PHASE3_PHASEF.md"
+  local progress_file="${WP_PROGRESS_FILE:-docs/PROGRESS.md}"
+  if [[ -z "${WP_PROGRESS_FILE:-}" && ! -f "$progress_file" ]]; then
+    progress_file="docs/research/PROGRESS_PHASE3_PHASEF.md"
+  fi
+  if [[ ! -f "$progress_file" ]]; then
+    echo "FINISH FAILED: progress file not found: $progress_file" >&2
+    return 1
+  fi
   local section
   section=$(awk -v wp="### $wp" '
     $0 == wp || index($0, wp " ") == 1 { in_sec=1; next }
@@ -140,8 +147,8 @@ verify_tasks() {
       local ctid
       ctid=$(printf '%s\n' "$subj" | grep -oE 'T-[0-9A-Z]+\.[0-9]+\.[0-9]+' | head -1 || true)
       if [[ -n "$ctid" ]]; then
-        if [[ ! -f .wp/red.log ]] || ! grep -Eq "^${ctid//./\\.} " .wp/red.log; then
-          echo "FINISH FAILED: missing .wp/red.log entry for feat/fix task $ctid" >&2
+        if [[ ! -f "$RED_LOG" ]] || ! grep -Eq "^${ctid//./\\.} " "$RED_LOG"; then
+          echo "FINISH FAILED: missing $RED_LOG entry for feat/fix task $ctid" >&2
           return 1
         fi
       fi
@@ -170,8 +177,8 @@ case "$cmd" in
     fi
     if run_tests "$@"; then echo "RED CHECK FAILED: the new tests already pass"; exit 1; fi
     if [[ -n "$tid" ]]; then
-      mkdir -p .wp
-      echo "$tid $(git rev-parse HEAD) $*" >> .wp/red.log
+      mkdir -p "$(dirname "$RED_LOG")"
+      echo "$tid $(git rev-parse HEAD) $*" >> "$RED_LOG"
     fi
     echo "red check ok: tests fail before the fix"
     ;;

@@ -44,23 +44,27 @@ beforeAll(() => {
     .persist();
   const google = fetchMock.get("https://generativelanguage.googleapis.com");
   // GCP project probe (WP-F.4): Translation answers 403 API_KEY_SERVICE_BLOCKED naming the project.
+  const gcpProbeReply = () =>
+    typeof scenario.project === "number"
+      ? { statusCode: scenario.project, data: JSON.stringify({ error: { code: scenario.project, status: "ACCESS_DENIED" } }), responseOptions: json }
+      : {
+          statusCode: 403,
+          data: JSON.stringify({
+            error: {
+              details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_SERVICE_BLOCKED", metadata: { consumer: `projects/${scenario.project}` } }],
+            },
+          }),
+          responseOptions: json,
+        };
   fetchMock
     .get("https://translation.googleapis.com")
     .intercept({ path: /^\/language\/translate\/v2/, method: "GET" })
-    .reply(
-      () =>
-        typeof scenario.project === "number"
-          ? { statusCode: scenario.project, data: JSON.stringify({ error: { code: scenario.project } }), responseOptions: json }
-          : {
-              statusCode: 403,
-              data: JSON.stringify({
-                error: {
-                  details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_SERVICE_BLOCKED", metadata: { consumer: `projects/${scenario.project}` } }],
-                },
-              }),
-              responseOptions: json,
-            }
-    )
+    .reply(gcpProbeReply)
+    .persist();
+  fetchMock
+    .get("https://youtube.googleapis.com")
+    .intercept({ path: /^\/youtube\/v3\/videos/, method: "GET" })
+    .reply(gcpProbeReply)
     .persist();
   google
     .intercept({ path: /:generateContent$/, method: "POST" })
@@ -288,6 +292,24 @@ describe("POST /api/keys gates", () => {
     expect(await (await submitAs(user, valid())).json()).toMatchObject({ error: "key_invalid" });
     scenario.life = 503;
     expect((await submitAs(user, valid())).status).toBe(503);
+  });
+
+  it("COMMUNITY Gemini (AIza key) returning 403 ACCESS_DENIED with no_project_in_response → 201 with null provider_project_hash (TC-V45-02)", async () => {
+    scenario.project = 403;
+    const eligible = await createUser({ github: true, eligible: true });
+    const before = Date.now();
+
+    const res = await submitAs(eligible, valid({ provider: "google", key: googleKey(), pool_type: "COMMUNITY" }));
+
+    expect(res.status).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    const row = await keyRow(id);
+    expect(row).toMatchObject({
+      pool_type: "COMMUNITY",
+      community_routing_status: "OBSERVATION",
+      provider_project_hash: null,
+    });
+    expect(Number(row?.observation_until) - before).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000 - 5000);
   });
 
   it("probe unavailable + COMMUNITY → 422 project_unverifiable; PRIVATE is still allowed", async () => {

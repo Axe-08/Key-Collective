@@ -8,7 +8,7 @@
  * - Per-Tenant Isolation: Explicit `tenant_id` boundaries on all models.
  */
 
-import type { ModelProvider } from "../../../types/models";
+import type { ModelModality, ModelProvider } from "../../../types/models";
 
 /**
  * CostLedgerEvent records the financial impact, Credit Units, and token telemetry of a request.
@@ -51,6 +51,12 @@ export interface CostLedgerEvent<TCost = bigint> {
   borrowed?: number;
   /** Lender tenant ID if borrowed */
   lenderTenantId?: string | null;
+  /** Request modality (chat, embedding, decision, stt, tts, live, agent) */
+  modality?: ModelModality;
+  /** Audio duration in seconds for STT/TTS/Live */
+  audioSeconds?: number;
+  /** Question count for Decision API */
+  questionCount?: number;
 }
 
 /**
@@ -93,6 +99,12 @@ export interface CostLedgerEventInput {
   borrowed?: number;
   /** Lender tenant ID if borrowed */
   lenderTenantId?: string | null;
+  /** Request modality (chat, embedding, decision, stt, tts, live, agent) */
+  modality?: ModelModality;
+  /** Audio duration in seconds for STT/TTS/Live */
+  audioSeconds?: number;
+  /** Question count for Decision API */
+  questionCount?: number;
 }
 
 /**

@@ -25,6 +25,13 @@ import type { RouterHandlerOptions } from "../types";
 import type { RouterContextResolver } from "./resolver";
 import { handleDemoTokenRequest } from "../demo_routes";
 import { applyKcHeaders } from "../headers";
+import { NativeGeminiHandler } from "../native_gemini/index";
+import { InteractionsHandler } from "../interactions/index";
+import { EmbeddingsHandler } from "../utility/embeddings_handler";
+import { handleLiveWebSocketUpgrade } from "../live/index";
+import { DecisionsHandler } from "../utility/decisions_handler";
+import { SttHandler } from "../audio/stt_handler";
+import { TtsHandler } from "../audio/tts_handler";
 
 export interface DispatchParams {
   request: Request;
@@ -69,6 +76,9 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
     crypto.randomUUID();
 
   const wrapResponse = (res: Response): Response => {
+    if (res.status === 101 || res.webSocket) {
+      return res;
+    }
     if (pathname.startsWith("/api/")) {
       return res;
     }
@@ -199,6 +209,131 @@ export async function dispatchRoute(params: DispatchParams): Promise<Response> {
           startTime
         )
       );
+    }
+
+    if (method === "POST" && pathname === "/v1/embeddings") {
+      const embHandler = new EmbeddingsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await embHandler.handleOpenAiEmbeddings(request, env, ctx, authContext)
+      );
+    }
+
+    const embedMatch = /^\/v1beta\/models\/([^/:]+):(embedContent|batchEmbedContents)$/.exec(
+      pathname
+    );
+    if (method === "POST" && embedMatch) {
+      const embHandler = new EmbeddingsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await embHandler.handleNativeEmbed(
+          request,
+          decodeURIComponent(embedMatch[1]),
+          embedMatch[2] as "embedContent" | "batchEmbedContents",
+          env,
+          ctx,
+          authContext
+        )
+      );
+    }
+
+    if (method === "POST" && pathname === "/v1beta/decisions") {
+      const decHandler = new DecisionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await decHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "POST" && pathname === "/v1/audio/transcriptions") {
+      const sttHandler = new SttHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await sttHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "POST" && pathname === "/v1/audio/speech") {
+      const ttsHandler = new TtsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(await ttsHandler.handle(request, env, ctx, authContext));
+    }
+
+    if (method === "GET" && pathname === "/v1beta/live") {
+      return wrapResponse(
+        await handleLiveWebSocketUpgrade(request, env, ctx, authContext, {
+          modelRegistry,
+          getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+          getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+          timeProvider: now,
+        })
+      );
+    }
+
+    const nativeMatch = /^\/v1beta\/models\/([^/:]+):(generateContent|streamGenerateContent)$/.exec(
+      pathname
+    );
+    if (method === "POST" && nativeMatch) {
+      const nativeHandler = new NativeGeminiHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await nativeHandler.handle(
+          request,
+          decodeURIComponent(nativeMatch[1]),
+          nativeMatch[2] === "streamGenerateContent",
+          env,
+          ctx,
+          authContext
+        )
+      );
+    }
+
+    if (method === "POST" && pathname === "/v1beta/interactions") {
+      const interactionsHandler = new InteractionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      return wrapResponse(
+        await interactionsHandler.handleCreate(request, env, ctx, authContext)
+      );
+    }
+
+    const interactionMatch = /^\/v1beta\/interactions\/([^/]+)$/.exec(pathname);
+    if (interactionMatch && (method === "GET" || method === "DELETE")) {
+      const interactionsHandler = new InteractionsHandler({
+        modelRegistry,
+        getCostLedgerRepo: (e) => resolver.getCostLedgerRepo(e),
+        getAuthTokensRepo: (e) => resolver.getAuthTokensRepo(e),
+        timeProvider: now,
+      });
+      const interactionId = decodeURIComponent(interactionMatch[1]);
+      const res =
+        method === "GET"
+          ? await interactionsHandler.handleGet(interactionId, env, ctx, authContext)
+          : await interactionsHandler.handleDelete(interactionId, env, ctx, authContext);
+      return wrapResponse(res);
     }
 
     return wrapResponse(

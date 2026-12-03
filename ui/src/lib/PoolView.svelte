@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import HelpTooltip from './HelpTooltip.svelte';
   import LinkGithubButton from './LinkGithubButton.svelte';
   import type { APIKey, RequestLog, PoolStats, CU } from './types';
 
@@ -122,9 +123,13 @@
   <div class="py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-outline-variant/20">
     <div>
       <div class="flex items-center gap-2 mb-1">
-        <span class="text-xs uppercase tracking-wider text-secondary">Reciprocal Commons</span>
+        <span class="text-xs text-secondary font-medium">Shared Pool</span>
+        <HelpTooltip
+          label="About Shared Pool"
+          text="Reciprocal Commons: contribute healthy keys to earn shared capacity across the whole pool."
+        />
         <span class="px-1.5 py-0.5 rounded text-[10px] bg-secondary/10 border border-secondary/30 text-secondary">
-          Eye-for-an-Eye Pool
+          Give-and-Take Pool
         </span>
       </div>
       <h1 class="text-headline-md text-on-surface font-semibold tracking-tight">
@@ -299,22 +304,31 @@
         </div>
 
         <div class="p-4 rounded-xl bg-surface-container-low border border-outline-variant/30">
-          <span class="text-[10px] text-outline uppercase block">24h CU Contributed</span>
-          <span class="text-xl font-bold text-secondary mt-1 block">
+          <span class="text-[11px] text-outline flex items-center gap-1">
+            <span>24h CU Contributed</span>
+            <HelpTooltip label="About CU Contributed" text="Credit Units (CU) your keys served to other contributors in the last 24 hours." />
+          </span>
+          <span class="text-xl font-bold text-secondary mt-1 block tabular-nums">
             {contribution.cu_contributed_24h.toLocaleString()} CU
           </span>
         </div>
 
         <div class="p-4 rounded-xl bg-surface-container-low border border-outline-variant/30">
-          <span class="text-[10px] text-outline uppercase block">Current Communal Debt</span>
-          <span class="text-xl font-bold {contribution.community_debt_cu > 0 ? 'text-amber-300' : 'text-on-surface'} mt-1 block">
+          <span class="text-[11px] text-outline flex items-center gap-1">
+            <span>Community Debt</span>
+            <HelpTooltip label="About Community Debt" text="Credit Units you borrowed from other contributors' keys today." />
+          </span>
+          <span class="text-xl font-bold {contribution.community_debt_cu > 0 ? 'text-amber-300' : 'text-on-surface'} mt-1 block tabular-nums">
             {contribution.community_debt_cu.toLocaleString()} CU
           </span>
         </div>
 
         <div class="p-4 rounded-xl bg-surface-container-low border border-outline-variant/30">
-          <span class="text-[10px] text-outline uppercase block">Net Reciprocal Balance</span>
-          <span class="text-xl font-bold {contribution.net_cu >= 0 ? 'text-secondary' : 'text-error'} mt-1 block">
+          <span class="text-[11px] text-outline flex items-center gap-1">
+            <span>Net Balance</span>
+            <HelpTooltip label="About Net Balance" text="Contributed CU minus borrowed CU. Staying positive keeps your priority high." />
+          </span>
+          <span class="text-xl font-bold {contribution.net_cu >= 0 ? 'text-secondary' : 'text-error'} mt-1 block tabular-nums">
             {contribution.net_cu >= 0 ? '+' : ''}{contribution.net_cu.toLocaleString()} CU
           </span>
         </div>

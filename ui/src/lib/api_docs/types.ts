@@ -14,6 +14,10 @@ export interface ModelPricingItem {
   id: string;
   owned_by: string;
   routing_engine: string;
+  modality?: string;
+  rpm_limit?: number | null;
+  tpm_limit?: number | null;
+  rpd_limit?: number | null;
   cu_base: number;
   cu_in_per_1k: number;
   cu_cached_per_1k: number;

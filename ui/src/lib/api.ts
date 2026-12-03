@@ -7,11 +7,13 @@ import {
   LogsListResponseSchema,
   KeyResponseSchema,
   KeyTestResponseSchema,
+  KeyQuotasResponseSchema,
   PoolStatsSchema,
   ProjectRecordSchema,
   ProjectsListResponseSchema,
   TokensListResponseSchema,
   IssuedTokenSchema,
+  type KeyQuotasResponse,
   type ProjectRecord,
   type TokenSummary,
   type IssuedToken,
@@ -53,6 +55,26 @@ export const api = {
     return request(KeyTestResponseSchema, `/api/keys/${encodeURIComponent(id)}/test`, {
       method: 'POST',
     });
+  },
+
+  async getKeyQuotas(id: string): Promise<KeyQuotasResponse> {
+    return request(KeyQuotasResponseSchema, `/api/keys/${encodeURIComponent(id)}/quotas`);
+  },
+
+  async updateKeyQuotas(
+    id: string,
+    payload: {
+      rpd_limit?: number | null;
+      model_limits?: Record<string, number | null>;
+      model_rpm_limits?: Record<string, number | null>;
+    }
+  ): Promise<KeyQuotasResponse> {
+    const res = await request(KeyQuotasResponseSchema, `/api/keys/${encodeURIComponent(id)}/quotas`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    invalidateCache('keys');
+    return res;
   },
 
   async getLogs(options?: { force?: boolean }): Promise<RequestLog[]> {

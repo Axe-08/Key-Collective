@@ -13,6 +13,7 @@
   import KeysView from './KeysView.svelte';
   import ProvidersView from './ProvidersView.svelte';
   import AuditLogView from './AuditLogView.svelte';
+  import ClustersView from './ClustersView.svelte';
 
   let {
     adminEmail = '',
@@ -23,7 +24,7 @@
   } = $props();
 
   // Admin sub-navigation view mode
-  let adminTab = $state<'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'audit' | 'velocity' | 'circuits'>('surveillance');
+  let adminTab = $state<'all' | 'surveillance' | 'tenants' | 'keys' | 'providers' | 'clusters' | 'audit' | 'velocity' | 'circuits'>('surveillance');
 
   // Edge host & cluster identification
   const edgeHost = 'admin.key-col.axe08.tech';
@@ -151,7 +152,11 @@
 
   onMount(() => {
     loadAdminData();
-    const interval = setInterval(loadAdminData, 15000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void loadAdminData();
+      }
+    }, 15000);
     return () => clearInterval(interval);
   });
 
@@ -505,6 +510,12 @@
         {circuits}
         onCircuitOverride={handleCircuitOverride}
       />
+    </section>
+  {/if}
+
+  {#if adminTab === 'clusters'}
+    <section class="space-y-4">
+      <ClustersView />
     </section>
   {/if}
 
