@@ -1,0 +1,43 @@
+name: Provider / Model Catalog Request
+description: Request support for a zero-credit-card free-tier AI provider or new model in the catalog.
+title: "feat(catalog): add "
+labels: ["area:catalog", "good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Key Collective only pools **zero-credit-card free-tier** APIs. Paid-only or credit-card-gated providers are out of scope.
+  - type: input
+    id: provider
+    attributes:
+      label: Provider Name
+      placeholder: e.g. Google AI Studio, Groq, Cerebras, SambaNova
+    validations:
+      required: true
+  - type: input
+    id: model_id
+    attributes:
+      label: Model ID(s)
+      placeholder: e.g. gemini-3.5-flash-lite, llama-3.3-70b-versatile
+    validations:
+      required: true
+  - type: input
+    id: free_tier_proof
+    attributes:
+      label: Official Free-Tier Documentation URL
+      description: Link to official docs confirming zero-credit-card free-tier access and rate limits.
+    validations:
+      required: true
+  - type: textarea
+    id: limits
+    attributes:
+      label: Known Limits & Modality
+      description: List RPM, TPM, RPD, context window, and supported modalities (chat, embeddings, audio, tools).
+      placeholder: |
+        - Modality: chat + tools
+        - Context window: 128000
+        - RPM: 30
+        - TPM: 14400
+        - RPD: 1000
+    validations:
+      required: true
