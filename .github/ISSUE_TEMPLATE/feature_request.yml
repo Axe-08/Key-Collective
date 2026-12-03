@@ -1,0 +1,54 @@
+name: Feature / RFC Proposal
+description: Propose a new feature, MCP integration, security enhancement, or architectural improvement.
+title: "feat(<area>): "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Key Collective enforces strict architectural invariants (see `CONTRIBUTING.md` and `GEMINI.md`). Please describe how your proposal respects them.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Area
+      options:
+        - Router & Catalog
+        - Durable Objects & Pool Coordination
+        - Auth, Scopes & Security
+        - MCP / Agent Tooling
+        - Console / Admin UI
+        - Docs / DX
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What problem does this solve, and who benefits (builders, key contributors, agents, maintainers)?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the API, schema, UI, or CLI/MCP behavior you have in mind.
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Architectural Invariants Check
+      options:
+        - label: Zero plaintext provider keys at rest (AES-256-GCM + unique 12-byte nonces)
+          required: true
+        - label: Per-tenant Durable Object isolation (no cross-tenant state leakage)
+          required: true
+        - label: Integer Credit Units (`bigint` CU) only — zero floating-point math or currency
+          required: true
+        - label: Non-blocking telemetry (`ctx.waitUntil()`) on the proxy hot path
+          required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered (optional)
+      description: Any trade-offs or alternative approaches you evaluated.

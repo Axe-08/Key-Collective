@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Disclosure)
+    url: https://github.com/Axe-08/Key-Collective/security/advisories/new
+    about: Do NOT open public issues for security bugs, key leaks, or cryptographic flaws. Report privately here.
+  - name: Contributing & Architecture Guide
+    url: https://github.com/Axe-08/Key-Collective/blob/develop/CONTRIBUTING.md
+    about: Read our AI Constitution, local setup, and quality gate requirements before opening an issue.
