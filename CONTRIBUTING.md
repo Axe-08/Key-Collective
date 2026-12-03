@@ -37,8 +37,8 @@ make setup
 # Initialize local environment variables
 cp .dev.vars.example .dev.vars
 
-# Run the strict quality gate
-make gate
+# Run the full quality gate (typecheck, unit, workers, UI, reachability)
+npm run gate
 ```
 
 ### 3. Local Development Servers
@@ -58,15 +58,15 @@ Key Collective maintains an eval-driven, multi-tier testing harness:
 
 | Command | Suite | Purpose |
 |---|---|---|
-| `make gate` | **Fast Quality Gate** | Strict typecheck + Worker unit tests + UI tests in < 10s |
-| `npm run typecheck` | TypeScript Compiler | Validates `tsconfig.json` with zero errors |
-| `npm run test:unit` | Vitest Unit Tests | Fast in-memory unit tests across crypto, router, pool, and quota |
-| `npm run test:ui` | Vitest Frontend Tests | Svelte 5 component unit tests and DOM interaction assertions |
-| `node scripts/reachability.mjs` | Reachability Scanner | Ensures zero orphaned or unreferenced TypeScript files in `src/` |
+| `npm run gate` | **Full Quality Gate** | Typecheck + unit + workers DO/integration + UI + reachability |
+| `npm run gate:fast` | **Fast Gate (<10s)** | Strict typecheck + unit tests + SQL-mock, UI-literal, and baseline checks |
+| `npm run test:workers` | **Workers / DO Suite** | Real Miniflare + D1 + Durable Objects integration tests |
+| `npm run test:ui` | **Vitest Frontend Tests** | Svelte 5 component unit tests and DOM interaction assertions |
+| `node scripts/reachability.mjs` | **Reachability Scanner** | Ensures zero orphaned or unreferenced TypeScript files in `src/` |
 
 Before opening a pull request, verify:
 ```bash
-make gate
+npm run gate
 ```
 
 ---
@@ -104,7 +104,7 @@ All commit messages must follow standard Conventional Commits formatting:
 
 Security is the core foundation of Key Collective:
 - **Do NOT create public GitHub issues for security vulnerabilities, cryptographic flaws, or key exposure.**
-- Send a responsible disclosure report directly to the core maintainers with a reproduction script or proof-of-concept.
+- Report vulnerabilities privately via [GitHub Security Advisories](https://github.com/Axe-08/Key-Collective/security/advisories/new) following [`SECURITY.md`](SECURITY.md).
 - All valid vulnerability reports will be addressed with emergency patches and credited in our release notes.
 
 Thank you for helping build a fairer, communal AI future! 🚀
