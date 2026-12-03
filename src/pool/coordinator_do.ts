@@ -1234,6 +1234,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
       }
     }
 
+    const currentMinute = Math.floor(now / 60_000);
+
     if (requestedModel && rawRows.length > 0) {
       const catalogRpm = DEFAULT_MODEL_DEFINITIONS.find((m) => m.id === requestedModel)?.rpmLimit;
       const keyIds = rawRows.map((r) => String(r.key_id));
@@ -1308,7 +1310,6 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
     }));
 
     // ADR-006: Filter out keys belonging to a cluster whose shared RPM cap is exhausted this minute
-    const currentMinute = Math.floor(now / 60_000);
     const clusterByKey = new Map<
       string,
       { clusterId: string; clusterSize: number; sharedRpmCap: number }
@@ -2735,7 +2736,8 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
 
     // Hourly sub-tick (WP-5.10 T-5.10.1 & WP-5.12 T-5.12.1): compute and cache shard stats snapshot + pool:bands
     const currentHourBucket = String(Math.floor(now / 3_600_000));
-    if (this.getMeta("last_hourly_tick") !== currentHourBucket) {
+    const isHourlyTick = this.getMeta("last_hourly_tick") !== currentHourBucket;
+    if (isHourlyTick) {
       const st = await this.stats();
       this.setMeta("last_hourly_tick", currentHourBucket);
       this.setMeta("hourly_stats_json", JSON.stringify(st));
@@ -2756,23 +2758,28 @@ export class PoolCoordinatorDO extends DurableObject<WorkerEnv> {
           updatedAt: now,
         })
       );
+    }
 
-      // Expire ROTATING project hashes into TOMBSTONED hourly to avoid idle 60s D1 writes (WP-5.11 T-5.11.3)
+    // Expire ROTATING project hashes into TOMBSTONED hourly (or immediately on retry after failure) (WP-5.11 T-5.11.3, AU-02)
+    if (isHourlyTick || this.getMeta("tombstone_retry_pending") === "1") {
       if (this.env?.DB && typeof this.env.DB.prepare === "function") {
-        await this.env.DB.prepare(
-          `UPDATE project_hash_registry
-              SET state = 'TOMBSTONED',
-                  tombstone_until = rotating_until + ?,
-                  updated_at = ?
-            WHERE state = 'ROTATING'
-              AND rotating_until IS NOT NULL
-              AND rotating_until <= ?`
-        )
-          .bind(14 * 86_400_000, now, now)
-          .run()
-          .catch((err: unknown) => {
-            this.log("alarm").error("project_hash_tombstone_failed", { error: err });
-          });
+        try {
+          await this.env.DB.prepare(
+            `UPDATE project_hash_registry
+                SET state = 'TOMBSTONED',
+                    tombstone_until = rotating_until + ?,
+                    updated_at = ?
+              WHERE state = 'ROTATING'
+                AND rotating_until IS NOT NULL
+                AND rotating_until <= ?`
+          )
+            .bind(14 * 86_400_000, now, now)
+            .run();
+          this.setMeta("tombstone_retry_pending", "0");
+        } catch (err: unknown) {
+          this.setMeta("tombstone_retry_pending", "1");
+          this.log("alarm").error("project_hash_tombstone_failed", { error: err });
+        }
       }
     }
 
